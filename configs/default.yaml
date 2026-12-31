@@ -38,3 +38,12 @@ scoring:
 
 # Compute
 device: "auto"                  # "auto", "cuda", "mps", or "cpu"
+
+# Augmentation (src/augmentations.py, src/pair_dataset.py)
+augmentation:
+  joint_yaw: true               # world-yaw BOTH views consistently (pano column roll + patch rotation)
+  yaw_range_deg: 180.0          # yaw ~ U(-range, +range); 180 = full circle
+  photometric_pano: true        # gamma/brightness/contrast on panoramas only (pano sun varies; map sun fixed)
+  jitter_m: 0.0                 # patch-center jitter radius in meters (0 = exact label)
+  hard_negatives: 4             # extra negative patches per item (contrastive loss)
+  hard_negative_range_m: [100.0, 1000.0]
