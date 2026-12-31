@@ -1,36 +1,44 @@
 """
 Lunar X-view: Data loading utilities.
 
-Dataset structure (in parent directory, accessible via `data` symlink):
+Dataset structure (extracted from Zenodo archives):
     data/
     ├── train/
-    │   ├── map/           # map.png + metadata.json
+    │   ├── map/           # map.png + train_map_metadata.json
     │   ├── panoramas/     # 10,808 PNG files (6965x706, 8-bit grayscale)
-    │   └── labels.csv     # panorama_id, x, y
+    │   └── labels.csv     # panorama_id, x, y  (coordinates in METERS)
     └── test/
-        ├── map/           # map.png + metadata.json
+        ├── map/           # map.png + test_map_metadata.json
         └── panoramas/     # 10,000 PNG files (no labels)
 
-Coordinate system:
-    - Map: top-down view, 5m/pixel resolution
+Coordinate system (from map metadata):
+    - PANGU model Cartesian coordinates in METERS
+    - image_right = +X, image_up = +Y
+    - Map resolution: 5 m/pixel
+    - Pixel conversion: column = (x - xmin) / 5 - 0.5
+                        row    = (ymax - y) / 5 - 0.5
     - Panorama: 360° cylindrical projection, camera at 2.5m height
     - Panorama center column = North (0°)
-    - Labels are (x, y) in map pixel coordinates
 """
 
 import json
-import os
 from pathlib import Path
 from typing import Optional, Tuple
 
 import numpy as np
 import pandas as pd
 from PIL import Image
-import torch
-from torch.utils.data import Dataset
 
-# Default data root: parent directory (where train/ and test/ live)
-DEFAULT_DATA_ROOT = Path(__file__).resolve().parent.parent
+try:
+    import torch
+    from torch.utils.data import Dataset
+except ImportError:
+    torch = None
+    class Dataset:
+        pass  # Fallback for testing without torch
+
+# Default data root: parent directory (where train_extracted/ and test_extracted/ live)
+DEFAULT_DATA_ROOT = Path(__file__).resolve().parent.parent.parent
 
 # Panorama constants
 PANO_WIDTH = 6965   # pixels (360° cylindrical projection)
@@ -44,7 +52,12 @@ MAP_SUN_ELEVATION_DEG = 20.0
 
 
 class LunarMap:
-    """Handler for orbital map images and metadata."""
+    """
+    Handler for orbital map images and metadata.
+
+    Coordinates are in METERS (PANGU model Cartesian). Use the conversion
+    methods to translate between meters and pixel indices.
+    """
 
     def __init__(self, map_dir: Path):
         self.map_dir = Path(map_dir)
@@ -55,7 +68,6 @@ class LunarMap:
     def image(self) -> np.ndarray:
         """Load map image as numpy array (H, W), 8-bit grayscale."""
         if self._image is None:
-            # Find the PNG file in the map directory
             png_files = list(self.map_dir.glob("*.png"))
             if not png_files:
                 raise FileNotFoundError(f"No PNG found in {self.map_dir}")
@@ -80,40 +92,129 @@ class LunarMap:
         """Return (height, width) of the map in pixels."""
         return self.image.shape
 
+    # --- Coordinate bounds (in meters) ---
+
+    @property
+    def bounds(self) -> dict:
+        """Return coordinate bounds in meters."""
+        return self.metadata.get("bounds_metres", {})
+
+    @property
+    def xmin(self) -> float:
+        return self.bounds.get("xmin", 0.0)
+
+    @property
+    def xmax(self) -> float:
+        return self.bounds.get("xmax", 0.0)
+
+    @property
+    def ymin(self) -> float:
+        return self.bounds.get("ymin", 0.0)
+
+    @property
+    def ymax(self) -> float:
+        return self.bounds.get("ymax", 0.0)
+
+    @property
+    def resolution(self) -> float:
+        """Map resolution in meters per pixel."""
+        res = self.metadata.get("resolution_metres_per_pixel", {})
+        return res.get("x", MAP_RESOLUTION_M_PER_PX)
+
     @property
     def width_m(self) -> float:
         """Map width in meters."""
-        return self.shape[1] * MAP_RESOLUTION_M_PER_PX
+        return self.xmax - self.xmin
 
     @property
     def height_m(self) -> float:
         """Map height in meters."""
-        return self.shape[0] * MAP_RESOLUTION_M_PER_PX
+        return self.ymax - self.ymin
 
-    def get_patch(self, x: int, y: int, size: int) -> np.ndarray:
+    # --- Coordinate conversion: meters <-> pixels ---
+
+    def meters_to_pixel(self, x_m: float, y_m: float) -> Tuple[float, float]:
         """
-        Extract a square patch from the map centered at (x, y).
+        Convert model coordinates (meters) to fractional pixel indices.
+
+        From metadata:
+            column = (x - xmin) / resolution - 0.5
+            row    = (ymax - y) / resolution - 0.5
+
+        Returns:
+            (column, row) as floats (fractional pixel-centre indices)
+        """
+        col = (x_m - self.xmin) / self.resolution - 0.5
+        row = (self.ymax - y_m) / self.resolution - 0.5
+        return col, row
+
+    def pixel_to_meters(self, col: float, row: float) -> Tuple[float, float]:
+        """
+        Convert fractional pixel indices to model coordinates (meters).
+
+        Returns:
+            (x_m, y_m) in meters
+        """
+        x_m = self.xmin + (col + 0.5) * self.resolution
+        y_m = self.ymax - (row + 0.5) * self.resolution
+        return x_m, y_m
+
+    def get_patch(
+        self,
+        x_m: float,
+        y_m: float,
+        size_px: int,
+    ) -> np.ndarray:
+        """
+        Extract a square patch from the map centered at (x_m, y_m) in METERS.
 
         Args:
-            x, y: Center coordinates in map pixels
-            size: Patch size in pixels (will be size x size)
+            x_m, y_m: Center coordinates in meters
+            size_px: Patch size in pixels (will be size_px x size_px)
 
         Returns:
             Patch as numpy array, zero-padded if out of bounds
         """
-        half = size // 2
+        col, row = self.meters_to_pixel(x_m, y_m)
+        cx, cy = int(round(col)), int(round(row))
+
+        half = size_px // 2
         h, w = self.shape
 
-        x0, x1 = max(0, x - half), min(w, x + half)
-        y0, y1 = max(0, y - half), min(h, y + half)
+        x0, x1 = max(0, cx - half), min(w, cx + half)
+        y0, y1 = max(0, cy - half), min(h, cy + half)
 
         patch = self.image[y0:y1, x0:x1]
 
         # Pad if necessary
-        if patch.shape[0] < size or patch.shape[1] < size:
-            padded = np.zeros((size, size), dtype=patch.dtype)
-            dy = (size - patch.shape[0]) // 2
-            dx = (size - patch.shape[1]) // 2
+        if patch.shape[0] < size_px or patch.shape[1] < size_px:
+            padded = np.zeros((size_px, size_px), dtype=patch.dtype)
+            dy = (size_px - patch.shape[0]) // 2
+            dx = (size_px - patch.shape[1]) // 2
+            padded[dy:dy + patch.shape[0], dx:dx + patch.shape[1]] = patch
+            patch = padded
+
+        return patch
+
+    def get_patch_at_pixel(
+        self,
+        col: int,
+        row: int,
+        size_px: int,
+    ) -> np.ndarray:
+        """Extract a patch at pixel coordinates (col, row)."""
+        half = size_px // 2
+        h, w = self.shape
+
+        x0, x1 = max(0, col - half), min(w, col + half)
+        y0, y1 = max(0, row - half), min(h, row + half)
+
+        patch = self.image[y0:y1, x0:x1]
+
+        if patch.shape[0] < size_px or patch.shape[1] < size_px:
+            padded = np.zeros((size_px, size_px), dtype=patch.dtype)
+            dy = (size_px - patch.shape[0]) // 2
+            dx = (size_px - patch.shape[1]) // 2
             padded[dy:dy + patch.shape[0], dx:dx + patch.shape[1]] = patch
             patch = padded
 
@@ -123,6 +224,9 @@ class LunarMap:
 class PanoramaDataset(Dataset):
     """
     PyTorch Dataset for lunar panoramas.
+
+    Labels are in METERS (PANGU model Cartesian coordinates).
+    Use lunar_map.meters_to_pixel() to convert to pixel indices.
 
     Args:
         pano_dir: Directory containing panorama PNGs
@@ -144,12 +248,16 @@ class PanoramaDataset(Dataset):
 
         # List all panorama files
         self.pano_files = sorted(self.pano_dir.glob("*.png"))
-        self.pano_ids = [f.stem for f in self.pano_files]
+        self.pano_ids = [f.name for f in self.pano_files]  # e.g., "00001.png"
 
         # Load labels if provided
         self.labels: Optional[pd.DataFrame] = None
+        self._label_map: dict = {}
         if labels_csv and Path(labels_csv).exists():
             self.labels = pd.read_csv(labels_csv)
+            # Build lookup: pano_id -> (x_m, y_m)
+            for _, row in self.labels.iterrows():
+                self._label_map[row.iloc[0]] = (float(row.iloc[1]), float(row.iloc[2]))
 
     def __len__(self) -> int:
         return len(self.pano_files)
@@ -175,23 +283,53 @@ class PanoramaDataset(Dataset):
             "path": str(pano_path),
         }
 
-        # Add label if available
-        if self.labels is not None:
-            row = self.labels[self.labels.iloc[:, 0] == pano_id]
-            if len(row) > 0:
-                result["x"] = float(row.iloc[0, 1])
-                result["y"] = float(row.iloc[0, 2])
+        # Add label if available (in METERS)
+        if pano_id in self._label_map:
+            x_m, y_m = self._label_map[pano_id]
+            result["x_m"] = x_m
+            result["y_m"] = y_m
 
         if self.transform:
             result["image"] = self.transform(result["image"])
 
         return result
 
+    def get_label_meters(self, pano_id: str) -> Optional[Tuple[float, float]]:
+        """Get (x, y) in meters for a panorama ID."""
+        return self._label_map.get(pano_id)
+
+
+def _find_data_dir(data_root: Path, split: str) -> Path:
+    """
+    Find the data directory for a split, handling both extracted and
+    pre-extracted layouts.
+
+    Looks for:
+    1. {data_root}/{split}/           (direct)
+    2. {data_root}/{split}_extracted/{split}/  (our extraction layout)
+    """
+    data_root = Path(data_root)
+
+    # Option 1: direct
+    direct = data_root / split
+    if direct.exists():
+        return direct
+
+    # Option 2: extracted subfolder
+    extracted = data_root / f"{split}_extracted" / split
+    if extracted.exists():
+        return extracted
+
+    raise FileNotFoundError(
+        f"Could not find '{split}' data. Looked in:\n"
+        f"  {direct}\n"
+        f"  {extracted}"
+    )
+
 
 def load_train_data(data_root: Path = DEFAULT_DATA_ROOT) -> Tuple[LunarMap, PanoramaDataset]:
     """Load training region data (map + labeled panoramas)."""
-    data_root = Path(data_root)
-    train_dir = data_root / "train"
+    train_dir = _find_data_dir(Path(data_root), "train")
 
     lmap = LunarMap(train_dir / "map")
     dataset = PanoramaDataset(
@@ -203,8 +341,7 @@ def load_train_data(data_root: Path = DEFAULT_DATA_ROOT) -> Tuple[LunarMap, Pano
 
 def load_test_data(data_root: Path = DEFAULT_DATA_ROOT) -> Tuple[LunarMap, PanoramaDataset]:
     """Load test region data (map + unlabeled panoramas)."""
-    data_root = Path(data_root)
-    test_dir = data_root / "test"
+    test_dir = _find_data_dir(Path(data_root), "test")
 
     lmap = LunarMap(test_dir / "map")
     dataset = PanoramaDataset(pano_dir=test_dir / "panoramas")
@@ -227,3 +364,20 @@ if __name__ == "__main__":
     print(f"Default data root: {DEFAULT_DATA_ROOT}")
     print(f"Panorama size: {PANO_WIDTH}x{PANO_HEIGHT}")
     print(f"Map resolution: {MAP_RESOLUTION_M_PER_PX} m/px")
+    
+    # Try loading train data
+    try:
+        lmap, dataset = load_train_data()
+        print(f"\nTrain map: {lmap.shape} px ({lmap.width_m:.0f}m x {lmap.height_m:.0f}m)")
+        print(f"Bounds: x=[{lmap.xmin}, {lmap.xmax}], y=[{lmap.ymin}, {lmap.ymax}]")
+        print(f"Panoramas: {len(dataset)}")
+        
+        # Test coordinate conversion
+        item = dataset[0]
+        if "x_m" in item:
+            col, row = lmap.meters_to_pixel(item["x_m"], item["y_m"])
+            print(f"\nFirst pano: {item['pano_id']}")
+            print(f"  Label (m): ({item['x_m']:.1f}, {item['y_m']:.1f})")
+            print(f"  Pixel: (col={col:.1f}, row={row:.1f})")
+    except FileNotFoundError as e:
+        print(f"\nData not yet available: {e}")

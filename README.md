@@ -66,6 +66,19 @@ pip install torch torchvision numpy pillow pandas matplotlib scikit-learn
 
 (TBD — to be filled in as we develop the solution)
 
+## Development Agent
+
+- **Agent:** Mistral Vibe (Mistral AI)
+- **Role:** AI-assisted development and repository maintenance
+- **This update:** Added this agent note to the README in the current working tree.
+
+## Status
+
+- [x] Python environment set up (`.venv`, Python 3.12, torch 2.16 + MPS)
+- [ ] Extract `train.zip` and verify data assumptions
+- [ ] Download `test.zip`
+- [ ] Train baseline model
+
 ## References
 
 - [Challenge page](https://kelvins.esa.int/lunar-x-view/challenge/)
