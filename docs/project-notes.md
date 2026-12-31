@@ -23,7 +23,7 @@ workspace. Facts are tagged **[official]** (quoted from challenge pages, fetched
 - **Repo conventions:** see `AGENTS.md` — every notebook code cell gets a
   goal/how/interpretation doc cell above it; execute notebooks before committing; data lives
   outside git.
-- **Code state:** not everything is on `main` — see §10 "Where things live" before starting.
+- **Code state:** everything from this session is on `main` (PRs #2, #3, #4 all merged) — see §10 for the map.
 
 ---
 
@@ -72,7 +72,7 @@ The official orientation figure on the same page pins down the full mapping:
 - ⇒ pano angles increase **counterclockwise / leftward** from center.
 
 Helpers implementing exactly this: `bearing_to_column` / `column_to_bearing` in
-`src/augmentations.py` (branch `vibe/augmentation-pipeline`).
+`src/augmentations.py` (on `main`, merged via PR #3).
 
 > ⚠️ `src/data_loading.py` **on main** still contains older `pano_angle_to_column` /
 > `column_to_pano_angle` helpers that assume column 0 = 0° — inconsistent with the official
@@ -147,8 +147,8 @@ No GPS, no DEM, no local time — pixels only. Map metadata JSONs contain geomet
 
 ## 6. Augmentation analysis — conclusions
 
-Full analysis with executed demos on branch `vibe/augmentation-pipeline` (PR #3, closed
-unmerged): `notebooks/03_augmentations.ipynb`, `src/augmentations.py`, `src/pair_dataset.py`,
+Full analysis with executed demos, merged via PR #3 (branch `vibe/augmentation-pipeline`
+retained for reference): `notebooks/03_augmentations.ipynb`, `src/augmentations.py`, `src/pair_dataset.py`,
 `src/datamodule.py`.
 
 - **Rotation = world yaw** (terrain + sun rotate together). It does **not** simulate a new
@@ -169,7 +169,7 @@ unmerged): `notebooks/03_augmentations.ipynb`, `src/augmentations.py`, `src/pair
 
 ## 7. Resolution & on-disk cache — DECIDED
 
-Compared in `notebooks/04_resolution_previews.ipynb` (branch `vibe/resolution-previews`):
+Compared in `notebooks/04_resolution_previews.ipynb` (on `main`, merged via PR #4):
 10×10 (696×70), 20×10 (348×70), 20×5 (348×141), max200 aniso (200×81), max200 iso (200×20).
 Findings: bilinear **aliases badly at 20×** (use BOX/LANCZOS); anisotropic reductions change
 the aspect ratio (non-square pixels) and the bearing-per-column (~1.03°/col at 20× on x vs
@@ -193,7 +193,7 @@ PanoramaDataset(pano_dir=<data-root>/train_extracted/train/panoramas_200x81,
 
 ## 8. Repo conventions
 
-See `AGENTS.md` (on the PR #4 branch; reaches `main` only if PR #4 is merged):
+See `AGENTS.md` (on `main`, merged via PR #4):
 
 - every **code cell** in any notebook gets an extensive goal / how / how-to-interpret
   markdown cell directly above it;
@@ -206,20 +206,17 @@ See `AGENTS.md` (on the PR #4 branch; reaches `main` only if PR #4 is merged):
 |---|---|---|
 | `01_data_exploration.ipynb` | `main` | code-fixed (meters keys, data root, scoring claims) but old doc style |
 | `02_train_data_exploration.ipynb` | `main` | full data exploration, per-cell documented, executed |
-| `03_augmentations.ipynb` | branch `vibe/augmentation-pipeline` only | augmentation lab incl. 20-example arbitrary-angle yaw gallery (20/20 PASS), per-cell documented, executed |
-| `04_resolution_previews.ipynb` | branch `vibe/resolution-previews` (PR #4) | resolution comparisons incl. max200 variants + disk-cache demo, per-cell documented, executed |
+| `03_augmentations.ipynb` | `main` (merged PR #3) | augmentation lab incl. 20-example arbitrary-angle yaw gallery (20/20 PASS), per-cell documented, executed |
+| `04_resolution_previews.ipynb` | `main` (merged PR #4) | resolution comparisons incl. max200 variants + disk-cache demo, per-cell documented, executed |
 
-## 10. Where things live (repo state at handoff)
+## 10. Where things live (final state: all merged to `main`)
 
 | Content | Location |
 |---|---|
-| `main` (merged PRs #1, #2) | notebooks 01 (code-fixed) + 02 (documented); `src/` scaffold (`data_loading`, `models`, `training`, `inference`, `scoring`); `configs/`; `README.md` |
-| branch `vibe/resolution-previews` (PR #4 — **closed unmerged at handoff**) | + notebook 04, `scripts/convert_panoramas.py`, `AGENTS.md`, `docs/project-notes.md`, README updates |
-| branch `vibe/augmentation-pipeline` (PR #3 — closed unmerged) | + `src/augmentations.py`, `src/pair_dataset.py`, `src/datamodule.py`, notebook 03, `configs/` augmentation section, `AGENTS.md` |
+| `main` | everything: notebooks 01–04; `src/` scaffold + `augmentations.py`, `pair_dataset.py`, `datamodule.py`; `configs/` (incl. augmentation section); `scripts/convert_panoramas.py`; `AGENTS.md`; `docs/project-notes.md`; updated `README.md` |
+| merged PRs | #1 (scaffold), #2 (notebooks 01/02), #3 (augmentation pipeline + notebook 03), #4 (resolution notebook 04 + conversion script + this doc) — all merged with merge commits |
+| retained branches | `vibe/train-data-exploration-notebook`, `vibe/augmentation-pipeline`, `vibe/resolution-previews` kept for reference; safe to delete |
 | data (outside git, shared Synology folder) | `train_extracted/train/{labels.csv, map/, panoramas/ (27 GB), panoramas_200x81/ (83 MB)}`; `train.zip`; `test.zip` (verify download state) |
-
-To put PR #4 content on `main`: `gh pr reopen 4 && gh pr merge 4 --merge`.
-To get PR #3 content: cherry-pick from `vibe/augmentation-pipeline`.
 
 ## 11. Open questions / next steps for the training workspace
 
@@ -227,7 +224,7 @@ To get PR #3 content: cherry-pick from `vibe/augmentation-pipeline`.
    (crater-shadow method, §3.2) and compare metadata with train.
 2. Choose an architecture (§5 references) and implement the two-tower contrastive baseline;
    evaluate on a spatially-blocked validation split (§4).
-3. Optional A/B: joint-yaw augmentation on/off (flag exists on the PR #3 branch dataset).
+3. Optional A/B: joint-yaw augmentation on/off (flag `yaw_augment` exists in `src/pair_dataset.py` on `main`).
 4. Decide whether to fix the stale angle helpers in `src/data_loading.py` on `main` (§3.1).
 5. Before any submission: disclose AI-agent usage on the Kelvins Discussion board (§5) —
    submissions are human-only, 1 per 24 h.
