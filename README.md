@@ -39,8 +39,13 @@ solution/
 │   ├── training.py
 │   └── inference.py
 ├── configs/            # Experiment configs
+├── scripts/            # Data conversion utilities (e.g. convert_panoramas.py)
+├── docs/               # Project notes: verified facts, conventions, decisions
 └── submissions/        # Submission files (gitignored)
 ```
+
+See [docs/project-notes.md](docs/project-notes.md) for verified data facts, coordinate and
+illumination conventions, approach decisions, and the current repo/data state.
 
 ## Data
 
@@ -75,9 +80,10 @@ pip install torch torchvision numpy pillow pandas matplotlib scikit-learn
 ## Status
 
 - [x] Python environment set up (`.venv`, Python 3.12, torch 2.16 + MPS)
-- [ ] Extract `train.zip` and verify data assumptions
-- [ ] Download `test.zip`
-- [ ] Train baseline model
+- [x] Extract `train.zip` and verify data assumptions (see `docs/project-notes.md` §2–§4)
+- [x] Convert panoramas to the 200×81 on-disk cache (`panoramas_200x81/`, see §7 of the notes)
+- [ ] Download/extract `test.zip` and verify test-map illumination
+- [ ] Train baseline model (next workspace)
 
 ## References
 
