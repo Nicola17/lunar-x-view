@@ -1,0 +1,56 @@
+# Data files (too large for git)
+*.zip
+*.png
+*.csv
+*.json
+
+# But keep metadata/config JSONs
+!metadata.json
+!config.json
+!package.json
+!tsconfig.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.env
+.venv
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Model checkpoints / large binaries
+*.pt
+*.pth
+*.ckpt
+*.h5
+*.onnx
+*.bin
+*.safetensors
+
+# Logs
+*.log
+logs/
+
+# Temporary files
+tmp/
+temp/
+cache/
