@@ -1,4 +1,4 @@
-""
+"""
 Lunar X-view: Scoring metric implementation.
 
 Implements the official competition scoring function:
