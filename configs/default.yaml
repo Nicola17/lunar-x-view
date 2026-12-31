@@ -1,0 +1,40 @@
+# Lunar X-view — Default Configuration
+# ============================================
+
+# Data
+data:
+  root: ".."                    # Path to data root (parent of solution/)
+  pano_downscale: 4             # Downscale factor for panoramas (6965x706 -> 1741x176)
+  patch_size: 128               # Map patch size in pixels (128px = 640m at 5m/px)
+
+# Model
+model:
+  embed_dim: 512                # Embedding dimension for cross-view matching
+  architecture: "cross_view"    # Model architecture type
+
+# Training
+training:
+  epochs: 20
+  batch_size: 8
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  temperature: 0.07             # Contrastive loss temperature
+  num_negatives: 4              # Explicit negatives per sample
+  num_workers: 4
+  augment: true
+
+# Inference / Localization
+inference:
+  coarse_cell_size: 256         # Coarse grid cell (256px = 1280m)
+  fine_window_size: 64          # Fine search window (64px = 320m)
+  top_k: 10                     # Number of coarse cells to refine
+  stride_factor: 2              # Fine search stride = window_size / stride_factor
+
+# Scoring (from competition rules)
+scoring:
+  penalty_free_radius_m: 5.0    # No penalty within this distance
+  penalty_max_radius_m: 100.0   # Max penalty (1.0) beyond this distance
+  beta: 0.028779                # log(100) / 160
+
+# Compute
+device: "auto"                  # "auto", "cuda", "mps", or "cpu"
