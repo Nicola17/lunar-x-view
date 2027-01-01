@@ -42,7 +42,24 @@ import torch.nn.functional as F
 import lightning.pytorch as pl
 from lightning.pytorch.utilities.rank_zero import rank_zero_warn
 
-from encoders import ConvEncoder, VAEEncoder
+from encoders import ConvEncoder, ResNetEncoder, VAEEncoder
+
+
+def _build_view_encoder(model_cfg, view_cfg, bn_neck: bool, in_ch: int):
+    """Build one tower from the shared model config and its view-specific config."""
+    backbone = str(model_cfg.get("backbone", "conv")).lower()
+    if backbone == "conv":
+        return ConvEncoder(
+            in_ch=in_ch, channels=list(view_cfg.channels),
+            embed_dim=int(model_cfg.embed_dim), pool_hw=list(view_cfg.pool_hw),
+            bn_neck=bn_neck)
+    if backbone in ResNetEncoder.ARCHITECTURES:
+        return ResNetEncoder(
+            arch=backbone, in_ch=in_ch, embed_dim=int(model_cfg.embed_dim),
+            pretrained=bool(model_cfg.get("pretrained", False)), bn_neck=bn_neck,
+            imagenet_norm=bool(model_cfg.get("imagenet_norm", True)))
+    raise ValueError(
+        f"unknown model.backbone {backbone!r}; expected conv|resnet18|resnet34")
 
 
 def _participation_ratio(z: torch.Tensor) -> float:
@@ -145,23 +162,23 @@ class CrossViewTripletModule(pl.LightningModule):
                 f"unknown loss.type {self.loss_type!r}; expected triplet|infonce|vae|vae_pure")
         self.is_vae = self.loss_type in ("vae", "vae_pure")
         bn_neck = bool(m.get("bn_neck", True))
+        in_ch = int(m.get("in_ch", 1))
+        backbone = str(m.get("backbone", "conv")).lower()
         if self.is_vae:
+            if backbone != "conv":
+                raise ValueError("VAE losses currently require model.backbone=conv")
             dec_ch = list(m.get("decoder_channels", [128, 64, 32]))
             self.pano_encoder = VAEEncoder(
-                channels=list(m.pano.channels), embed_dim=int(m.embed_dim),
+                in_ch=in_ch, channels=list(m.pano.channels), embed_dim=int(m.embed_dim),
                 pool_hw=list(m.pano.pool_hw), out_hw=list(m.pano.input_hw),
                 decoder_channels=dec_ch)
             self.patch_encoder = VAEEncoder(
-                channels=list(m.patch.channels), embed_dim=int(m.embed_dim),
+                in_ch=in_ch, channels=list(m.patch.channels), embed_dim=int(m.embed_dim),
                 pool_hw=list(m.patch.pool_hw), out_hw=list(m.patch.input_hw),
                 decoder_channels=dec_ch)
         else:
-            self.pano_encoder = ConvEncoder(
-                channels=list(m.pano.channels), embed_dim=int(m.embed_dim),
-                pool_hw=list(m.pano.pool_hw), bn_neck=bn_neck)
-            self.patch_encoder = ConvEncoder(
-                channels=list(m.patch.channels), embed_dim=int(m.embed_dim),
-                pool_hw=list(m.patch.pool_hw), bn_neck=bn_neck)
+            self.pano_encoder = _build_view_encoder(m, m.pano, bn_neck, in_ch)
+            self.patch_encoder = _build_view_encoder(m, m.patch, bn_neck, in_ch)
         self.margin = float(cfg.loss.margin)
         self.symmetric = bool(cfg.loss.symmetric)
         self.temperature = float(cfg.loss.get("temperature", 0.07))

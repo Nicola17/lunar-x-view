@@ -37,7 +37,7 @@ solution/
 │   ├── data_loading.py # Map/labels/panorama loading, coordinate conversions
 │   ├── augmentations.py, pair_dataset.py, datamodule.py  # (pano, patch) pairs + splits
 │   ├── config.py       # YAML config loading, overrides, path resolution
-│   ├── encoders.py     # CNN encoders (panorama tower + map-patch tower)
+│   ├── encoders.py     # Conv/ResNet encoders (panorama tower + map-patch tower)
 │   ├── triplet_module.py  # LightningModule: triplet loss + metrics + MLFlow artifacts
 │   ├── lit_data.py     # Lightning DataModule
 │   ├── localization.py # map gallery + kNN localization + official scoring
@@ -101,6 +101,14 @@ uv pip install --python .venv/bin/python -r requirements.txt
 # trailing key=value args override anything)
 .venv/bin/python scripts/train.py trainer.max_epochs=20 data.num_workers=4
 
+# Exp4: ImageNet-pretrained ResNet-18 towers + symmetric InfoNCE.
+# model.backbone also accepts resnet34; model.pretrained=false trains from scratch.
+.venv/bin/python scripts/train.py --config configs/exp4_resnet18_infonce.yaml \
+  data.root=/path/to/cache/lunar-x-view data.num_workers=2 trainer.accelerator=mps
+
+# Focused encoder/config tests
+.venv/bin/python -m unittest discover -s tests -v
+
 # Hyperparameter sweep (grid or random), defined in YAML
 .venv/bin/python scripts/sweep.py --sweep configs/sweeps/lr_margin_grid.yaml
 
@@ -109,6 +117,9 @@ uv pip install --python .venv/bin/python -r requirements.txt
 # of aerial positions + kNN with soft top-k centroid, scored in meters with the
 # official challenge penalty (subset of positions configurable for speed)
 .venv/bin/python scripts/evaluate.py --checkpoint checkpoints/<run>/last.ckpt
+# For a non-default architecture, pass its experiment config too:
+.venv/bin/python scripts/evaluate.py --config configs/exp4_resnet18_infonce.yaml \
+  --checkpoint checkpoints/exp4-resnet18-infonce/last.ckpt
 
 # Inspect runs, metrics and embedding-health plots
 .venv/bin/mlflow ui --backend-store-uri sqlite:///$PWD/mlruns/mlflow.db

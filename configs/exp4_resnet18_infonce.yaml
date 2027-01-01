@@ -1,0 +1,52 @@
+# Experiment 4 — ImageNet-pretrained ResNet-18 towers + symmetric InfoNCE.
+#
+# Layered on configs/default.yaml. Runtime-specific values (data.root,
+# trainer.accelerator) can be supplied as dotlist overrides, for example:
+#
+#   .venv/bin/python scripts/train.py --config configs/exp4_resnet18_infonce.yaml \
+#     data.root=/path/to/cache/lunar-x-view trainer.accelerator=mps
+#
+# The optimizer, batch size, hard negatives, embedding head/BN neck, input
+# resolutions, 20-epoch schedule, and evaluation protocol intentionally match
+# exp1-infonce so the comparison isolates the backbone/pretraining change as
+# closely as possible. ResNet uses global average pooling; the ConvEncoder
+# channels/pool_hw settings below are inherited but unused.
+
+run:
+  name: "exp4-resnet18-infonce"
+  tags:
+    experiment: "exp4"
+    comparison_baseline: "exp1-infonce"
+    backbone: "resnet18"
+    pretraining: "imagenet1k-v1"
+
+model:
+  backbone: "resnet18"
+  pretrained: true
+  imagenet_norm: true
+  embed_dim: 128
+  bn_neck: true
+
+loss:
+  type: "infonce"
+  symmetric: true
+  temperature: 0.07
+
+# Explicitly record the controlled training protocol in the resolved YAML.
+data:
+  batch_size: 32
+  hard_negatives: 4
+
+optimizer:
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  scheduler: "cosine"
+
+trainer:
+  max_epochs: 20
+
+eval:
+  run_after_training: true
+
+logging:
+  artifact_every_n_epochs: 2

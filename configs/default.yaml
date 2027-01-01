@@ -30,18 +30,22 @@ data:
   hard_negatives: 4           # explicit negative patches per sample (triplet loss)
   hard_negative_range_m: [400.0, 1000.0]  # offset range; min > patch width (64px = 320m) so negatives don't overlap the positive patch
 
-# Model: two independent CNN towers -> shared embedding space
+# Model: two independent towers -> shared embedding space
 model:
+  backbone: "conv"            # "conv" | "resnet18" | "resnet34" (ResNet: non-VAE losses only)
+  pretrained: false           # ResNet only: ImageNet1K-V1 weights (cached by torchvision)
+  imagenet_norm: true         # ResNet only: repeat grayscale to RGB + ImageNet normalization
+  in_ch: 1                    # challenge panoramas and map patches are grayscale
   embed_dim: 128
   bn_neck: true               # BatchNorm1d on the embedding (ReID "BN neck"): removes the constant component that otherwise collapses cosine similarities at init (verified, see docs/project-notes.md §12)
   decoder_channels: [128, 64, 32]  # VAE decoders (loss.type vae/vae_pure)
   pano:
-    channels: [32, 64, 128, 256]   # stride-2 conv blocks (input 1x81x200)
-    pool_hw: [4, 8]                # adaptive pool grid before the embedding head
+    channels: [32, 64, 128, 256]   # ConvEncoder only: stride-2 blocks (input 1x81x200)
+    pool_hw: [4, 8]                # ConvEncoder only; ResNet uses global average pooling
     input_hw: [81, 200]            # input size (panoramas_200x81); VAE decoder output size
   patch:
-    channels: [32, 64, 128, 256]   # input 1x64x64
-    pool_hw: [4, 4]
+    channels: [32, 64, 128, 256]   # ConvEncoder only: input 1x64x64
+    pool_hw: [4, 4]                # ConvEncoder only; ResNet uses global average pooling
     input_hw: [64, 64]             # = data.patch_size; VAE decoder output size
 
 # Loss: batch-hard triplet margin on cosine similarity (embeddings L2-normalized)
