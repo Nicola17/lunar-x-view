@@ -545,3 +545,17 @@ error is 10-20x the grid scale) — it becomes binding only near the 100 m scale
 or coarse-to-fine refinement around top-k (notes §3.3), and report the
 grid-ceiling numbers alongside results to distinguish grid-limited from
 matcher-limited performance.
+
+**Metric semantics clarification (val/ vs loc/ frac_within_100m):** two different
+"within 100 m" metrics exist. `val/frac_within_100m` (part 1, pair retrieval):
+top-1 among the 1,589 VAL patches, which sit at the val panos' own positions —
+spatially CLUSTERED in held-out blocks (~131 m median NN spacing, §2); retrieving
+a neighboring pano's patch within 100 m counts (exp1: frac 12.3% > recall@1 11.1%,
+so ~1% of panos retrieve a wrong-but-close patch). `loc/*/frac_within_100m`
+(part 2, gallery): top-1/soft-centroid among 5,856 centers spread uniformly over
+the whole 157 km² map — a much harder candidate set. exp1: val/frac 12.3% vs
+loc/soft_frac 0.57% — the pair metric is easier (clustered candidates) and
+overstates localization ability; loc/* is the honest challenge-workflow number.
+Also: the 160 m gallery stride is center SPACING, not a minimum distance — a
+point's distance to its nearest center is 0–113 m (mean 61 m, 97.1% ≤ 100 m);
+the grid blocks the 5 m free radius (0.3%), not the 100 m scale (§16).
