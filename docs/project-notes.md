@@ -422,3 +422,22 @@ from the 0–10,000 scale and the #loc column. Gap to leaders is orders of
 magnitude: they are at ~0 mean penalty (all panos ≤ 5 m), we are at ~1.0
 (all panos ≥ 100 m). Because the penalty saturates at 100 m, score only
 starts moving once panoramas get under 100 m, then under 5 m.
+
+**Correction/refinement from the official scoring + rules pages (fetched Jan 1 2027):**
+- Official formulas: penalty p(d) = 0 for d≤5 m, (1−e^(−β(d−5)))/(1−e^(−β·95)) for
+  5<d<100, 1 for d≥100, β=log(100)/160 — matches src/scoring.py exactly.
+- **public score = 2 · Σ over P**, where P is the public subset = 50 % of the test
+  set (5,000 of 10,000 panos); **final score = Σ over ALL test panos**, revealed
+  after the submission period ends (Mar 31 2027), when all submissions are
+  re-evaluated on the entire test set. (My earlier "sum over 10,000" inference
+  was wrong in mechanism but equivalent in scale: 2 × 5,000 × max-penalty 1.0
+  = 10,000, which is why the bottom entry shows exactly 10000.0.)
+- Leaders at 0.0 therefore mean: every one of the 5,000 public panos within 5 m
+  (1 map pixel) — the "absolute zero" the scoring page names as the goal.
+- Rules: final ranking determined after the deadline on the full test set; **ties
+  share the ranking, no tie-breaker**; final ranking subject to rules conformance
+  incl. mandatory AI-agent disclosure (failure may disqualify / revoke victory).
+- Penalty curve (computed with src/scoring.py): 6 m→0.03, 10 m→0.14, 20 m→0.37,
+  30 m→0.55, 50 m→0.78, 100 m→1.0. Mean penalty 0.5 ≈ ~27 m typical error,
+  0.25 ≈ ~14 m, 0.1 ≈ ~8 m. The metric saturates below 5 m (no reward for
+  sub-5 m precision) and above 100 m.
