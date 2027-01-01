@@ -441,3 +441,62 @@ starts moving once panoramas get under 100 m, then under 5 m.
   30 m→0.55, 50 m→0.78, 100 m→1.0. Mean penalty 0.5 ≈ ~27 m typical error,
   0.25 ≈ ~14 m, 0.1 ≈ ~8 m. The metric saturates below 5 m (no reward for
   sub-5 m precision) and above 100 m.
+
+## 15. Planned experiments: InfoNCE vs VAE latent — STATUS: PLANNED (awaiting go-ahead)
+
+Goal: two comparable experiments on identical data/split/budget, evaluated with the
+identical two-part validation (§13), to test (a) whether InfoNCE fixes the triplet
+plateau observed in full-01 (loss flat at margin floor, pos_sim < hardest_neg_sim,
+participation ratio ~2/128), and (b) whether a generative (VAE) latent improves
+retrieval over a purely discriminative one.
+
+**Common protocol (both experiments):** local data cache; seed 42 → identical
+spatial-block split; same backbone (ConvEncoder channels [32,64,128,256], pool pano
+[4,8] / patch [4,4]); embed_dim 128; batch 32; num_workers 2; MPS; lr 1e-3 cosine;
+20 epochs; default augmentations (photometric pano, 4 hard negatives @ 400–1000 m);
+post-training full gallery eval (stride 32 px → 5856 positions, 1589 queries).
+Comparison metrics: val/recall_top1/5/10, val/median_error_m, loc/soft_median_error_m,
+loc/soft_official_score_mean, val/pano_participation_ratio, train/pos_sim vs
+train/hardest_neg_sim. Reference baseline (full-01, triplet): val/median_error_m
+2809 m, recall@5 0.039, loc soft median 3746 m, official mean penalty 0.9999,
+PR 1.93, pos_sim 0.0004 < hardest_neg_sim 0.0024.
+
+**Experiment 1 — InfoNCE (discriminative).** loss.type=infonce, symmetric both
+directions; denominator = in-batch candidates + explicit hard negatives
+(pano-anchored direction); temperature τ=0.07 fixed (learnable option later).
+Implementation: one new loss branch in the LightningModule + config keys
+(loss.type, loss.temperature). Hypothesis: pos_sim crosses above hardest_neg_sim,
+loss drops below log N ≈ 3.6 (random-chance reference), PR climbs off ~2.
+
+**Experiment 2 — VAE latent (generative).** Recommended design = hybrid, because a
+pure reconstruction VAE has no term tying the two towers' latents together (pano and
+patch latents of the same location would be unrelated → kNN in latent space
+meaningless). Design: each encoder outputs μ and log σ² (two heads on the pooled
+features); z = μ + σ·ε (reparameterization) feeds a per-view decoder reconstructing
+the input view (pano → 1×81×200, patch → 1×64×64, sigmoid, MSE; mirror-style
+upsampling decoder with final interpolate to exact size). Matching loss = InfoNCE
+on μ (deterministic; eval retrieval also uses μ; config flag vae_match_on mu|z).
+Total loss = InfoNCE(μ) + β_t·KL(q(z|x)‖N(0,I)) + γ·MSE(recon), β annealed linearly
+0→β_max over the first 5 epochs (KL warmup against posterior collapse); defaults
+β_max=0.1, γ=1.0, all configurable. New metrics: train/val KL, recon MSE, fraction
+of latent dims with KL≈0 (posterior-collapse indicator), μ std. Risks: posterior
+collapse (mitigated by warmup + matching on μ; watched via per-dim KL), recon-vs-
+matching tension (β, γ control it; pixel MSE on grayscale lunar images is
+low-frequency dominated, so recon stays a regularizer, not the objective), decoder
+compute/memory on 8 GB MPS (keep decoders small). Alternative variant if preferred:
+cross-reconstruction (decode z_pano → patch pixels and z_patch → pano pixels, no
+explicit matching term) — more purely generative but harder to stabilize and less
+directly comparable; can be added as a third experiment.
+
+**Runs (sequential, 8 GB RAM):** exp1-infonce and exp2-vae via scripts/train.py with
+loss.type / loss.temperature / loss.kl_weight / loss.kl_warmup_epochs /
+loss.recon_weight overrides, run.name=exp1-infonce / exp2-vae, experiment
+lunar-xview, eval.run_after_training=true. Compare in the MLFlow compare-runs view
+(same experiment) plus a notes table.
+
+**Decision rule:** adopt whichever gives better loc/soft_median_error_m and
+val/median_error_m at equal budget; pos_sim-vs-hardneg and PR are leading
+indicators. If Exp2 ≈ Exp1, the generative latent adds nothing for retrieval (keep
+the simpler Exp1); if Exp2 > Exp1, explore β/γ. Implementation scope: Exp1 = small
+(one loss branch + config); Exp2 = moderate (μ/logvar heads, decoders, KL+recon
+terms, new metrics, eval-on-μ).
