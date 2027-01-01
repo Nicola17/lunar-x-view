@@ -514,3 +514,34 @@ infonce, vae, vae_pure}; VAEEncoder (μ/logvar heads + reparameterize + ConvDeco
 config keys loss.temperature / kl_weight / kl_warmup_epochs / recon_weight and
 model.*.input_hw + model.decoder_channels; eval/gallery unchanged (encode_* return
 μ for VAE types). New metrics: train/val kl, recon_mse, kl_collapsed_frac, beta.
+
+## 16. Gallery grid subsampling vs the 100 m target (analysis, Jan 2027)
+
+Full runs use the complete stride-32 px grid (48x122 = 5,856 centers, no random
+cap; the 400-position cap was smoke-tests only). Queries are the full 1,589 val
+panos (not subsampled). vs a dense 1-px grid over the same center range
+(5,938,749 positions): **~1,014x fewer positions** (32x coarser per axis:
+centers every 160 m instead of every 5 m). Patches are 320 m wide -> 50%
+adjacent overlap; 97.5% of map points are contained in exactly 4 patches.
+Centers stay 160 m from edges (~94% of map area covered; val queries are
+edge-filtered at 250 m so unaffected).
+
+Perfect-matcher argmax ceiling on a square grid (computed with src/scoring.py):
+| stride | max err | mean err | %<=100m | %<=5m | mean-penalty ceiling | positions |
+|---|---|---|---|---|---|---|
+| 160 m (current) | 113 m | 61 m | 97.1% | 0.3% | 0.805 | 5,856 |
+| 80 m | 57 m | 31 m | 100% | 1.2% | 0.530 | 23,328 |
+| 40 m | 28 m | 15 m | 100% | 4.9% | 0.267 | 93,120 |
+| 20 m | 14 m | 8 m | 100% | 19.6% | 0.086 | 371,510 |
+
+Conclusions: (1) the 160 m stride EXCEEDS the 100 m penalty cap (worst-case
+argmax error 113 m) and reaches the 5 m free radius for only 0.3% of positions
+— argmax on this grid cannot approach absolute zero; (2) the soft top-k centroid
+interpolates between centers and can beat the quantization error (exp1: soft
+2,590 m vs argmax 3,092 m), with residual error set by matcher quality;
+(3) at our current km-scale errors the grid is NOT the bottleneck (matcher
+error is 10-20x the grid scale) — it becomes binding only near the 100 m scale;
+(4) recommendation for serious evals: finer stride (16 px = 80 m, 4x compute)
+or coarse-to-fine refinement around top-k (notes §3.3), and report the
+grid-ceiling numbers alongside results to distinguish grid-limited from
+matcher-limited performance.
