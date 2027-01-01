@@ -104,8 +104,9 @@ class CrossViewDataset(Dataset):
         item = self.pano_dataset[real_idx]
 
         pano = item["image"]
-        true_x = item["x"]
-        true_y = item["y"]
+        # PanoramaDataset yields label keys "x_m"/"y_m" (meters), see data_loading.py
+        true_x = item["x_m"]
+        true_y = item["y_m"]
 
         # Downscale panorama
         if self.pano_downscale > 1:
@@ -116,16 +117,17 @@ class CrossViewDataset(Dataset):
 
         pano = self._augment_pano(pano)
 
-        # Extract positive map patch (centered at ground truth)
-        pos_patch = self.lunar_map.get_patch(int(true_x), int(true_y), self.patch_size)
+        # Extract positive map patch (centered at ground truth; get_patch takes METERS)
+        pos_patch = self.lunar_map.get_patch(true_x, true_y, self.patch_size)
         pos_patch = self._augment_patch(pos_patch)
 
-        # Extract negative map patches (random locations)
+        # Extract negative map patches (random locations).
+        # nx/ny are PIXEL indices, so use get_patch_at_pixel — get_patch expects meters.
         neg_patches = []
         for _ in range(self.num_negatives):
-            nx = np.random.randint(0, self.map_w)
-            ny = np.random.randint(0, self.map_h)
-            neg = self.lunar_map.get_patch(nx, ny, self.patch_size)
+            nx = np.random.randint(0, self.map_w)  # pixel column
+            ny = np.random.randint(0, self.map_h)  # pixel row
+            neg = self.lunar_map.get_patch_at_pixel(nx, ny, self.patch_size)
             neg = self._augment_patch(neg)
             neg_patches.append(neg)
 

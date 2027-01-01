@@ -21,7 +21,7 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
-from data_loading import load_test_data, MAP_RESOLUTION_M_PER_PX
+from data_loading import load_test_data
 from models import CrossViewMatcher, CoarseToFineLocalizer
 from scoring import score_submission
 
@@ -102,11 +102,14 @@ def generate_submission(
             new_h, new_w = h // pano_downscale, w // pano_downscale
             pano = np.array(Image.fromarray(pano).resize((new_w, new_h), Image.BILINEAR))
 
-        x, y, confidence = localizer.localize(pano)
+        # localize() returns PIXEL coordinates (models.py CoarseToFineLocalizer);
+        # the submission must be in meters (PANGU Cartesian, like labels.csv)
+        x_px, y_px, confidence = localizer.localize(pano)
+        x_m, y_m = lunar_map.pixel_to_meters(x_px, y_px)
         results.append({
             "pano_id": pano_id,
-            "x": x,
-            "y": y,
+            "x": x_m,
+            "y": y_m,
             "confidence": confidence,
         })
 
@@ -160,7 +163,7 @@ def evaluate_on_train(
     print(f"\nEvaluating on {n} training panoramas...")
     for i in tqdm(range(n)):
         item = pano_dataset[i]
-        if "x" not in item:
+        if "x_m" not in item:  # PanoramaDataset label keys are "x_m"/"y_m" (meters)
             continue
 
         pano = item["image"]
@@ -169,12 +172,15 @@ def evaluate_on_train(
         h, w = pano.shape
         pano = np.array(Image.fromarray(pano).resize((w // 4, h // 4), Image.BILINEAR))
 
-        px, py, _ = localizer.localize(pano)
+        px, py, _ = localizer.localize(pano)  # pixel coordinates
 
-        pred_x.append(px * MAP_RESOLUTION_M_PER_PX)
-        pred_y.append(py * MAP_RESOLUTION_M_PER_PX)
-        true_x.append(item["x"] * MAP_RESOLUTION_M_PER_PX)
-        true_y.append(item["y"] * MAP_RESOLUTION_M_PER_PX)
+        # localize returns pixels -> convert with the map's origin offset;
+        # labels are ALREADY in meters -> use them directly (no re-scaling)
+        pred_x_m, pred_y_m = lunar_map.pixel_to_meters(px, py)
+        pred_x.append(pred_x_m)
+        pred_y.append(pred_y_m)
+        true_x.append(item["x_m"])
+        true_y.append(item["y_m"])
 
     # Score
     result = score_submission(
