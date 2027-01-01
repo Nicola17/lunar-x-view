@@ -593,3 +593,50 @@ diagnostics: KL annealed 8.0→0.15, recon_mse stable 0.020 (train) / 0.0199
 (val, no overfit gap), match_loss 0.041; kl_collapsed_frac 0.998 at the 0.01
 per-dim-KL threshold overstates unused dims (PR 22.6 shows μ still spreads) —
 threshold-based collapse metrics should be read together with PR.
+
+## 17. Scale vs fundamentals — evidence review (Jan 2027)
+
+Question: is our gap to a working solution just scale (model/patch size) or
+something fundamental? Evidence fetched from public sources:
+
+- **lobarrel/lunar-x-view starter repo** (reference scaffold): dual non-shared
+  timm backbones, default **DeiT-S patch16/224** + MLP projection (i.e. 224x224
+  inputs both views), symmetric InfoNCE, batch 24-32, 20 epochs, AMP, geographic
+  val, augment = gamma/contrast/**horizontal lighting ramp**, inference =
+  softmax-weighted top-K tile centres, sized for a 16 GB T4. Stage B (dense
+  heatmap refine) left as a hook.
+- **Kelvins discussion #121 (AI disclosures)**: Watchpoint76 (score 776,
+  mid-pack) disclosed the only detailed method: **ResNet-34 pano + ResNet-18
+  tile encoders, InfoNCE, dense tile grid + soft top-k centroid, ImageNet-
+  pretrained torchvision weights**. Top teams (iLunatici 0.0, The-Dawgs 0.047)
+  disclosed only frontier models (Claude Opus 5.5 / GPT-6 class) + Claude
+  Code/Codex harnesses — no method details. Submission counts show iteration
+  throughput: iLunatici 45, ATLAS 44, Team HRI 52 submissions vs our 4 runs.
+
+Analysis: public evidence points mostly to **scale/representation factors** —
+ImageNet-pretrained backbones (Watchpoint76, and timm DeiT-S defaults) vs our
+from-scratch ~2-3M-param CNN; ~20M-param backbones vs ours; 224x224 inputs vs
+our 64x64 patch / 200x81 pano; and iteration throughput (44-52 submissions by
+leaders vs our 4 runs). No public evidence of a fundamental trick; the 0.0
+teams disclosed no method. Geometry exploitation (known centre=North
+orientation, §3.1) remains **untested by us and undisclosed by others** — an
+open fundamental lever. FOV geometry computed: lunar horizon at 2.5 m camera
+height ≈ 2.95 km; terrain within 160 m occupies ~95% of the below-horizon
+angular band (~47% of pano height), so the 320 m patch covers most of the
+pano's ground content angularly — patch size is less mismatched than feared,
+but 200px pano width (0.56°/px) makes mid-range features marginal vs full-res
+19.4 px/deg. Gap quantification: exp1 gallery soft median 2590 m vs the 100 m
+scale where scoring starts moving ≈ **25x median-error reduction needed**;
+single-factor scale changes (2-4x) won't close that alone — expect several
+levers combined ( InfoNCE already gave 2.0x val / 1.45x gallery vs triplet).
+
+Recommended sequence: (1) ImageNet-pretrained torchvision backbones (ResNet-18/
+34, 1-channel adapt) + InfoNCE — biggest evidence-backed lever; (2) input
+resolution sweep (patch 64→128 px with hard-negative range scaled > patch width;
+higher-res pano cache via scripts/convert_panoramas.py); (3) iteration
+throughput via the sweep infra (~11 min per 20-epoch run on MPS); (4) the
+fundamental untested lever: orientation-aware representation (polar transform
+of the patch into bearing-range coordinates aligned with pano columns);
+(5) read the starter repo's code for exact tile sizes/augmentation details.
+Caveat: leaders' methods are undisclosed until after the deadline; absolute
+zero proves the information is sufficient in principle.
