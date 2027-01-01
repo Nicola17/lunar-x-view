@@ -714,3 +714,21 @@ and y by about 8.7x; its horizontal/vertical angular sampling is about
 ~8.7x reduction with ~0.45° in both axes: same vertical rows as the old cache,
 4x horizontal detail, and square angular pixels. This strengthens rather than
 weakens the concern about horizontal subsampling.
+
+**Laptop exp5 stopped — user has a GPU machine now.** Two full batch-32
+float32 attempts caused severe system swapping and were intentionally stopped;
+MLFlow runs `fb9965fae85a4093a6c08b6b49da2a9a` (default allocator) and
+`aebe4d58b9e44538adbe512b8ea64b79` (MPS high/low watermarks 1.0/0.9) are both
+marked KILLED. Their partial epoch-0 metrics are **not exp5 results**. Short
+smoke tests also covered 16-mixed precision and batch 16; batch 16 was the most
+promising laptop fallback, but no matched pair was started because the user
+stopped laptop work. Checkpoints are preserved under
+`checkpoints/exp5-resnet18-infonce-800x81-unbounded-killed/` and
+`...-bounded-killed/`; no checkpoint directory is presented as a finished exp5.
+
+The 800x81 cache itself is complete and verified (10,808 grayscale images,
+260 MB, gitignored local cache), and `configs/exp5_resnet18_infonce_800x81.yaml`
+is ready to use on the GPU machine. Further training and the stride-8 gallery
+ablations should run there, not on this 8 GiB laptop. At handoff no training,
+evaluation, or conversion process is running; only the MLFlow UI remains on
+port 5000 for inspecting completed runs.
