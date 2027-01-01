@@ -69,13 +69,24 @@ def main():
     model = CrossViewTripletModule(cfg)
     datamodule = PairDataModule(cfg)
 
-    checkpoint = ModelCheckpoint(
+    # Two callbacks: Lightning 2.6 only writes last.ckpt when a monitored
+    # top-k checkpoint is saved (i.e. on metric improvement), which leaves
+    # last.ckpt stale on non-improving epochs. An unmonitored callback saves
+    # every epoch, keeping last.ckpt fresh; the monitored one keeps the best.
+    checkpoint_best = ModelCheckpoint(
         dirpath=str(REPO_ROOT / "checkpoints" / run_name),
-        monitor="val/median_error_m",
-        mode="min",
+        monitor=str(cfg.trainer.get("checkpoint_monitor") or "") or None,
+        mode=str(cfg.trainer.get("checkpoint_mode") or "min"),
+        save_top_k=1,
+        save_last=False,
+        filename="best-{epoch:02d}",
+    )
+    checkpoint_last = ModelCheckpoint(
+        dirpath=str(REPO_ROOT / "checkpoints" / run_name),
+        monitor=None,
         save_top_k=1,
         save_last=True,
-        filename="best-epoch{epoch:02d}",
+        filename="epoch-{epoch:02d}",
     )
     lr_monitor = LearningRateMonitor(logging_interval="epoch")
 
@@ -84,7 +95,7 @@ def main():
         devices=1,
         max_epochs=int(cfg.trainer.max_epochs),
         logger=mlf_logger,
-        callbacks=[checkpoint, lr_monitor],
+        callbacks=[checkpoint_best, checkpoint_last, lr_monitor],
         log_every_n_steps=int(cfg.trainer.log_every_n_steps),
         precision=str(cfg.trainer.precision),
         num_sanity_val_steps=0,  # val metrics/artifacts are epoch-end; skip the sanity pass
@@ -105,6 +116,17 @@ def main():
     print(f"Inspect with        : mlflow ui --backend-store-uri {tracking_uri}")
 
     trainer.fit(model, datamodule=datamodule)
+
+    # optional post-training localization validation (part 2 of the eval;
+    # part 1 metrics were already logged every epoch during training)
+    if bool(cfg.eval.get("run_after_training", False)):
+        print("\n[train] running post-training localization evaluation...")
+        try:
+            from evaluate import run_evaluation
+            run_evaluation(model, datamodule, cfg, logger=mlf_logger,
+                           step=trainer.global_step, include_pair_metrics=False)
+        except Exception as e:
+            print(f"[train] WARNING: post-training evaluation failed: {e}")
 
     print(f"\nDone. MLFlow run ID: {mlf_logger.run_id}")
     print(f"Open the UI: mlflow ui --backend-store-uri {tracking_uri}")

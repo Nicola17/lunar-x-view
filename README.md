@@ -40,10 +40,12 @@ solution/
 │   ├── encoders.py     # CNN encoders (panorama tower + map-patch tower)
 │   ├── triplet_module.py  # LightningModule: triplet loss + metrics + MLFlow artifacts
 │   ├── lit_data.py     # Lightning DataModule
-│   ├── embedding_viz.py   # embedding-health plots (PCA, heatmaps, histograms)
+│   ├── localization.py # map gallery + kNN localization + official scoring
+│   ├── evaluate.py     # two-part validation orchestration (shared)
+│   ├── embedding_viz.py   # embedding-health + localization plots
 │   ├── models.py, training.py, inference.py, scoring.py  # earlier scaffold
 ├── configs/            # Experiment configs (default.yaml, smoke.yaml, sweeps/)
-├── scripts/            # train.py, sweep.py, convert_panoramas.py
+├── scripts/            # train.py, evaluate.py, sweep.py, convert_panoramas.py
 ├── docs/               # Project notes: verified facts, conventions, decisions
 └── submissions/        # Submission files (gitignored)
 ```
@@ -101,6 +103,12 @@ uv pip install --python .venv/bin/python -r requirements.txt
 
 # Hyperparameter sweep (grid or random), defined in YAML
 .venv/bin/python scripts/sweep.py --sweep configs/sweeps/lr_margin_grid.yaml
+
+# Two-part validation of any checkpoint: (1) same metrics as training validation,
+# (2) the real localization workflow — precomputed map-patch gallery over a grid
+# of aerial positions + kNN with soft top-k centroid, scored in meters with the
+# official challenge penalty (subset of positions configurable for speed)
+.venv/bin/python scripts/evaluate.py --checkpoint checkpoints/<run>/last.ckpt
 
 # Inspect runs, metrics and embedding-health plots
 .venv/bin/mlflow ui --backend-store-uri sqlite:///$PWD/mlruns/mlflow.db

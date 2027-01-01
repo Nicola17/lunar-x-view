@@ -323,3 +323,56 @@ init-collapse described above (flat loss/recall); after the BN-neck fix two such
 learn (recall@5 0.02 → 0.07–0.10, recall@1 up to 4×, val offdiag cos → 0.07, loss
 0.33 → 0.21). Remaining slowness is a training-config question (epochs/data/lr/mining —
 what the sweep infra is for), not an infrastructure one.
+
+## 13. Localization evaluation — two-part validation (gallery + kNN)
+
+Added after the first training infra (§12), before the first full training run.
+
+**Two-part validation** (user requirement): (1) the same metrics computed during
+training validation — pair retrieval + embedding health, via the shared
+`retrieval_metrics` / `health_metrics` functions (refactored to module level in
+`triplet_module.py`); (2) the actual position-finding workflow on the aerial map:
+precompute a **gallery** of map-patch embeddings over a grid of positions
+(`src/localization.py: MapGallery` — stride/region/cap configurable for speed
+subsets), then **kNN-localize** each validation panorama with a **soft top-k
+centroid** read-out (softmax-weighted average of top-k positions, sub-grid
+precision per §3.3; plain top-1 argmax also reported), scored in meters with the
+**official challenge penalty** (`src/scoring.py`: 0 ≤ 5 m, 1 ≥ 100 m, gated
+exponential between).
+
+**Files:** `src/localization.py` (gallery, kNN, metrics), `src/evaluate.py`
+(`run_evaluation` — shared orchestration), `scripts/evaluate.py` (standalone CLI:
+`python scripts/evaluate.py --checkpoint checkpoints/<run>/last.ckpt [--config ...]
+[eval.* overrides] [--no-mlflow]`), plots in `src/embedding_viz.py`
+(`plot_localization_map` — map with gallery grid, true vs estimated positions,
+error-colored lines; `plot_error_histogram` — log-scale errors with the 5/100 m
+gates), `eval:` section in `configs/default.yaml`, and an optional post-training
+hook in `scripts/train.py` (`eval.run_after_training=true` runs part 2 at the end
+of fit, logging into the same MLFlow run; part 1 is already logged every epoch).
+Standalone evals create their own MLFlow run tagged `stage=localization-eval`.
+
+**Verified findings this round:**
+
+- **Checkpoint staleness bug [measured]:** Lightning 2.6's `ModelCheckpoint`
+  only writes `last.ckpt` *when a monitored top-k checkpoint is saved* (i.e. on
+  metric improvement) — in two 8-epoch demo runs `last.ckpt` was stuck at
+  epoch 1/2 while training completed epoch 7 (file epochs matched the
+  metric-improvement epochs exactly). Fixed with two callbacks: a monitored
+  `save_top_k=1` for `best-*.ckpt` and an unmonitored every-epoch callback
+  keeping `last.ckpt` fresh. Conclusively tested with `trainer.checkpoint_monitor=epoch`
+  (a metric that can never improve after epoch 0): best stayed at epoch 0 while
+  `last.ckpt` correctly reached the final epoch. Monitor/mode are now config
+  keys (`trainer.checkpoint_monitor`, `trainer.checkpoint_mode`).
+- **MPS support [measured]:** the full pipeline (train + val + gallery eval) runs
+  on Apple MPS after fixing a float64 collate issue — `pair_dataset.py` returned
+  `yaw_deg` as a Python float, which default-collates to float64 and MPS rejects
+  it when Lightning moves the batch to device; now a float32 tensor. MPS smoke
+  run: ~9 s vs ~90 s on CPU for the same 2-epoch smoke + eval. CPU remains the
+  default-safe fallback (`trainer.accelerator`).
+- **Evaluation verified:** standalone eval on a demo checkpoint produced the full
+  report (part 1 + part 2, worst-5 estimates with pano ids), an MLFlow run with
+  21 `val/` + 19 `loc/` metrics, `stage=localization-eval` tags, and the
+  localization-map + error-histogram artifacts (visually checked: untrained
+  models collapse estimates toward the map center — the plot shows it clearly).
+  Standalone eval runs are explicitly marked FINISHED (no trainer to finalize).
+  Post-training hook tested end-to-end (loc metrics land in the training run).

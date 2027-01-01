@@ -39,3 +39,9 @@ mlflow:
 logging:
   artifact_every_n_epochs: 1
   heatmap_max: 64
+
+# quick evaluation settings (small gallery + few queries, for fast checks)
+eval:
+  gallery_stride_px: 64
+  gallery_max_positions: 400
+  subset_val: 64

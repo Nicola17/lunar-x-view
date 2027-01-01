@@ -156,7 +156,9 @@ class PanoMapPairDataset(Dataset):
             "patch": torch.from_numpy(np.ascontiguousarray(patch)).unsqueeze(0),  # (1, S, S)
             "pano_id": pano_id,
             "xy": torch.tensor([x_m, y_m], dtype=torch.float32),
-            "yaw_deg": float(yaw),
+            # float32 tensor (not a Python float) so collated batches stay float32
+            # — MPS rejects float64 tensors when Lightning moves the batch to device
+            "yaw_deg": torch.tensor(float(yaw), dtype=torch.float32),
         }
 
         if self.hard_negatives > 0:

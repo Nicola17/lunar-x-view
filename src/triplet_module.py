@@ -61,6 +61,67 @@ def _participation_ratio(z: torch.Tensor) -> float:
     return float((s * s) / eigvals.pow(2).sum())
 
 
+@torch.no_grad()
+def retrieval_metrics(z_pano, z_patch, xy):
+    """Pano -> patch retrieval over a set of (pano, patch, xy) triples.
+
+    recall@k: fraction of panos whose true patch ranks in the top-k by
+    cosine similarity. Several panos can sit close together (NN median
+    ~131 m) while a patch covers 320 m, so recall underestimates
+    geographic quality — we also report the top-1 geographic error: the
+    distance between the retrieved patch's center and the pano's true
+    position, in meters (the challenge's own currency: 5 m free, 100 m max).
+
+    Shared by training validation and scripts/evaluate.py.
+    """
+    sim = z_pano @ z_patch.T                          # (N, N)
+    diag = sim.diagonal()
+    ranks = (sim > diag.unsqueeze(1)).sum(dim=1) + 1  # rank of true patch (1 = best)
+    top1_idx = sim.argmax(dim=1).numpy()
+    err = np.linalg.norm(xy[top1_idx] - xy, axis=1)   # meters
+    sim_off = sim.clone()
+    sim_off.fill_diagonal_(-1.0)
+    return {
+        "recall_top1": float((ranks <= 1).float().mean()),
+        "recall_top5": float((ranks <= 5).float().mean()),
+        "recall_top10": float((ranks <= 10).float().mean()),
+        "median_rank": float(ranks.float().median()),
+        "median_error_m": float(np.median(err)),
+        "mean_error_m": float(err.mean()),
+        "p90_error_m": float(np.percentile(err, 90)),
+        "frac_within_5m": float((err <= 5.0).mean()),
+        "frac_within_100m": float((err <= 100.0).mean()),
+        "pos_sim": float(diag.mean()),
+        "pos_sim_std": float(diag.std()),
+        "hardest_neg_sim": float(sim_off.max(dim=1).values.mean()),
+    }
+
+
+@torch.no_grad()
+def health_metrics(z_pano, z_patch, z_pano_raw, z_patch_raw):
+    """Embedding-health metrics: collapse shows up here before it shows in the loss.
+
+    Shared by training validation and scripts/evaluate.py.
+    """
+    def off_diag_mean(z):
+        sim = z @ z.T
+        sim.fill_diagonal_(0.0)
+        n = z.shape[0]
+        return float(sim.sum() / max(n * (n - 1), 1))
+
+    return {
+        "pano_participation_ratio": _participation_ratio(z_pano),
+        "patch_participation_ratio": _participation_ratio(z_patch),
+        "pano_offdiag_cos": off_diag_mean(z_pano),
+        "patch_offdiag_cos": off_diag_mean(z_patch),
+        "pano_raw_norm_mean": float(z_pano_raw.norm(dim=1).mean()),
+        "pano_raw_norm_std": float(z_pano_raw.norm(dim=1).std()),
+        "patch_raw_norm_mean": float(z_patch_raw.norm(dim=1).mean()),
+        "pano_dim_std_mean": float(z_pano.std(dim=0).mean()),
+        "patch_dim_std_mean": float(z_patch.std(dim=0).mean()),
+    }
+
+
 class CrossViewTripletModule(pl.LightningModule):
     def __init__(self, cfg):
         super().__init__()
@@ -187,8 +248,8 @@ class CrossViewTripletModule(pl.LightningModule):
         xy = torch.cat([o["xy"] for o in self._val_outputs]).numpy()
         self._val_outputs = []
 
-        metrics = self._retrieval_metrics(z_pano, z_patch, xy)
-        health = self._health_metrics(z_pano, z_patch, z_pano_raw, z_patch_raw)
+        metrics = retrieval_metrics(z_pano, z_patch, xy)
+        health = health_metrics(z_pano, z_patch, z_pano_raw, z_patch_raw)
         n_val = z_pano.shape[0]
         for k, v in {**metrics, **health}.items():
             self.log(f"val/{k}", v, on_epoch=True, batch_size=n_val,
@@ -197,60 +258,6 @@ class CrossViewTripletModule(pl.LightningModule):
         epoch = self.current_epoch
         if self.artifact_every > 0 and (epoch + 1) % self.artifact_every == 0:
             self._log_embedding_artifacts(z_pano, z_patch, xy, epoch)
-
-    @torch.no_grad()
-    def _retrieval_metrics(self, z_pano, z_patch, xy):
-        """Pano -> patch retrieval over the whole val set.
-
-        recall@k: fraction of panos whose true patch ranks in the top-k by
-        cosine similarity. Several panos can sit close together (NN median
-        ~131 m) while a patch covers 320 m, so recall underestimates
-        geographic quality — we also report the top-1 geographic error: the
-        distance between the retrieved patch's center and the pano's true
-        position, in meters (the challenge's own currency: 5 m free, 100 m max).
-        """
-        sim = z_pano @ z_patch.T                          # (N, N)
-        diag = sim.diagonal()
-        ranks = (sim > diag.unsqueeze(1)).sum(dim=1) + 1  # rank of true patch (1 = best)
-        top1_idx = sim.argmax(dim=1).numpy()
-        err = np.linalg.norm(xy[top1_idx] - xy, axis=1)   # meters
-        sim_off = sim.clone()
-        sim_off.fill_diagonal_(-1.0)
-        return {
-            "recall_top1": float((ranks <= 1).float().mean()),
-            "recall_top5": float((ranks <= 5).float().mean()),
-            "recall_top10": float((ranks <= 10).float().mean()),
-            "median_rank": float(ranks.float().median()),
-            "median_error_m": float(np.median(err)),
-            "mean_error_m": float(err.mean()),
-            "p90_error_m": float(np.percentile(err, 90)),
-            "frac_within_5m": float((err <= 5.0).mean()),
-            "frac_within_100m": float((err <= 100.0).mean()),
-            "pos_sim": float(diag.mean()),
-            "pos_sim_std": float(diag.std()),
-            "hardest_neg_sim": float(sim_off.max(dim=1).values.mean()),
-        }
-
-    @torch.no_grad()
-    def _health_metrics(self, z_pano, z_patch, z_pano_raw, z_patch_raw):
-        """Embedding-health metrics: collapse shows up here before it shows in the loss."""
-        def off_diag_mean(z):
-            sim = z @ z.T
-            sim.fill_diagonal_(0.0)
-            n = z.shape[0]
-            return float(sim.sum() / max(n * (n - 1), 1))
-
-        return {
-            "pano_participation_ratio": _participation_ratio(z_pano),
-            "patch_participation_ratio": _participation_ratio(z_patch),
-            "pano_offdiag_cos": off_diag_mean(z_pano),
-            "patch_offdiag_cos": off_diag_mean(z_patch),
-            "pano_raw_norm_mean": float(z_pano_raw.norm(dim=1).mean()),
-            "pano_raw_norm_std": float(z_pano_raw.norm(dim=1).std()),
-            "patch_raw_norm_mean": float(z_patch_raw.norm(dim=1).mean()),
-            "pano_dim_std_mean": float(z_pano.std(dim=0).mean()),
-            "patch_dim_std_mean": float(z_patch.std(dim=0).mean()),
-        }
 
     def _log_embedding_artifacts(self, z_pano, z_patch, xy, epoch):
         """Log embedding-health PNGs to MLFlow (never crash training on a plot failure)."""

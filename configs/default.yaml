@@ -65,11 +65,29 @@ trainer:
   max_epochs: 20
   log_every_n_steps: 10
   precision: "32-true"
+  checkpoint_monitor: "val/median_error_m"  # metric for the "best" checkpoint ("" = none)
+  checkpoint_mode: "min"      # "min" | "max"
 
 # Logging / MLFlow
 logging:
   artifact_every_n_epochs: 1  # embedding-health PNG artifacts (PCA, heatmap, histograms)
   heatmap_max: 128            # sim-matrix heatmap subset size
+
+# Evaluation / localization validation (scripts/evaluate.py; also run at the end
+# of training when eval.run_after_training=true). Part 1 = the same metrics as
+# training validation; part 2 = the real workflow: precomputed map-patch gallery
+# over a grid of positions + kNN with soft top-k centroid, scored in meters with
+# the official challenge penalty.
+eval:
+  run_after_training: false   # run the localization workflow at the end of train.py
+  gallery_stride_px: 32       # gallery grid stride (32 px = 160 m at 5 m/px)
+  gallery_patch_size: 0       # 0 = use data.patch_size
+  gallery_region_px: []       # optional [x0, y0, x1, y1] pixel bbox (map subset)
+  gallery_max_positions: 0     # >0: seeded random cap on gallery positions (speed)
+  top_k: 10                   # kNN neighbors for the soft centroid read-out
+  temperature: 0.05           # softmax temperature over top-k similarities
+  batch_size: 64              # encoding batch size (gallery + queries)
+  subset_val: 0               # >0: cap query panoramas (seeded) for quick evals
 
 mlflow:
   experiment: "lunar-xview"
