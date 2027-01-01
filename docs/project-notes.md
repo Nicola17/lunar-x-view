@@ -399,3 +399,26 @@ Standalone evals create their own MLFlow run tagged `stage=localization-eval`.
   (continues from `checkpoints/<run.name>/last.ckpt`; verified: a resumed run
   starts at the saved epoch and metric steps continue from the restored
   global_step; the resumed segment appears as a new MLFlow run of the same name).
+
+## 14. Leaderboard context (fetched from kelvins.esa.int, Jan 1 2027)
+
+Live leaderboard (https://kelvins.esa.int/lunar-x-view/leaderboard/leaderboard):
+score = SUM of per-panorama penalties over the test set, lower is better,
+scale 0 (perfect) to 10,000 (nothing localized); `#loc <100m` counts the
+public scored subset (5,000 panos). Top entries: star / Argus / devtofu /
+ATLAS / iLunatici at **0.0** with #loc 5000/5000 (everything within 100 m,
+essentially all within 5 m); The-Dawgs 0.047; Hirotaka 0.42; Kaan 19.4
+(#loc 4998); mid-pack ABBC 367, 航moon 432; bottom cluster 9,998–10,000 with
+#loc 0–16 (teams that localized ~nothing; e.g. the AI-built "GPT-6 Astra
+Ultra" entry sits at 8,699).
+
+**Our full-01 baseline (train-region val split, NOT a submission — agents may
+not submit per rules §5):** mean penalty 0.9999/pano, #loc<100m ≈ 0.06 %
+(1 of 1,589). Normalized to the leaderboard scale (mean × 10,000) ≈ **9,999**
+→ bottom cluster, same level as teams that localized nothing. Caveats:
+different region (train vs test map), val split vs test set, and the
+leaderboard aggregation (10,000-pano sum vs 5,000 public subset) is inferred
+from the 0–10,000 scale and the #loc column. Gap to leaders is orders of
+magnitude: they are at ~0 mean penalty (all panos ≤ 5 m), we are at ~1.0
+(all panos ≥ 100 m). Because the penalty saturates at 100 m, score only
+starts moving once panoramas get under 100 m, then under 5 m.
