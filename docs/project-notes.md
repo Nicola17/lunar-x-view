@@ -559,3 +559,37 @@ overstates localization ability; loc/* is the honest challenge-workflow number.
 Also: the 160 m gallery stride is center SPACING, not a minimum distance — a
 point's distance to its nearest center is 0–113 m (mean 61 m, 97.1% ≤ 100 m);
 the grid blocks the 5 m free radius (0.3%), not the 100 m scale (§16).
+
+**Results (exp1 + exp2 complete; exp3-vae-pure running) — analysis with paired
+per-epoch Wilcoxon signed-rank tests (20 epoch pairs, same split/seed):**
+
+| metric | full-01 triplet | exp1 InfoNCE | exp2 hybrid VAE |
+|---|---|---|---|
+| val/median_error_m (final / best) | 2809 / 2809 m | 1370 / 1104 m | 1421 / 1119 m |
+| val/recall_top5 (final) | 0.039 | 0.269 | 0.213 |
+| val/frac_within_100m (final) | 0.017 | 0.123 | 0.091 |
+| val/pano_participation_ratio (final) | 1.93 | 17.79 | 22.64 |
+| train pos_sim vs hardest_neg (final) | 0.001 vs 0.002 (never crosses) | 0.810 vs 0.469 (crosses ep. 4) | 0.740 vs 0.425 (crosses ep. 5) |
+| train/loss (final) | 0.200 (= margin floor) | 0.025 (log 36 = 3.58 chance) | 0.076 (match 0.041 + KL + recon) |
+| loc/soft_median_error_m | 3746 m | 2590 m | 2409 m |
+| loc/top1_median_error_m | 4953 m | 3091 m | 2994 m |
+| loc/soft_official_score_mean | 0.9999 | 0.9990 | 0.9990 |
+| loc/top1_sim_mean | 0.003 | 0.706 | 0.631 |
+| exp2 only: train KL / recon_mse / kl_collapsed_frac | — | — | 0.15 / 0.020 / 0.998 |
+
+Wilcoxon (20 paired epochs): full-01 vs exp1 — val/median_error_m mean diff
+−2565 m (p<0.0001), recall@5 +0.186 (p<0.0001), frac_within_100m +0.083
+(p<0.0001), PR +11.1 (p<0.0001) → **H1 (InfoNCE fixes the triplet plateau)
+strongly supported**. exp1 vs exp2 — val/median_error_m +166 m favoring exp1
+(p=0.04, marginal), recall@5 −0.047 favoring exp1 (p=0.0003), frac_within_100m
+−0.026 favoring exp1 (p=0.0001), but PR +3.19 favoring exp2 (p<0.0001) and
+gallery medians favoring exp2 (soft 2409 vs 2590 m, top1 2994 vs 3091 m; single
+eval, no significance test). **H2 verdict: mixed** — the hybrid VAE trades
+pair-retrieval quality for a more spread embedding (PR 22.6 vs 17.8, KL-prior
+hypothesis confirmed) and slightly better gallery medians, but is significantly
+worse on pair retrieval at equal budget; per the §15 decision rule the split
+verdict means InfoNCE alone is the better default at this budget. exp2
+diagnostics: KL annealed 8.0→0.15, recon_mse stable 0.020 (train) / 0.0199
+(val, no overfit gap), match_loss 0.041; kl_collapsed_frac 0.998 at the 0.01
+per-dim-KL threshold overstates unused dims (PR 22.6 shows μ still spreads) —
+threshold-based collapse metrics should be read together with PR.
