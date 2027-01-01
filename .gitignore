@@ -50,6 +50,12 @@ Thumbs.db
 *.log
 logs/
 
+# Training runs / experiment tracking
+mlruns/
+mlartifacts/
+checkpoints/
+sweep_results/
+
 # Temporary files
 tmp/
 temp/

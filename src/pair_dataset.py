@@ -132,6 +132,26 @@ class PanoMapPairDataset(Dataset):
         patch = yaw_map_patch(src, yaw, out_size=self.patch_size)
         return patch.astype(np.float32) / 255.0
 
+    def _negative_xy(self, x_m: float, y_m: float):
+        """Sample a hard-negative center, keeping its patch inside the map.
+
+        Negatives sampled outside the map would be (mostly) zero-padded
+        patches — useless as hard negatives — so resample a few times and
+        finally clamp into the valid center range (src patch fully inside).
+        """
+        b = self.lmap.bounds
+        margin = (self.src_size // 2) * self.lmap.resolution
+        x_lo, x_hi = b["xmin"] + margin, b["xmax"] - margin
+        y_lo, y_hi = b["ymin"] + margin, b["ymax"] - margin
+        nx, ny = x_m, y_m
+        for _ in range(8):
+            ang = self.rng.uniform(0, 2 * np.pi)
+            r = self.rng.uniform(*self.hn_range)
+            nx, ny = x_m + r * np.cos(ang), y_m + r * np.sin(ang)
+            if x_lo <= nx <= x_hi and y_lo <= ny <= y_hi:
+                return nx, ny
+        return min(max(nx, x_lo), x_hi), min(max(ny, y_lo), y_hi)
+
     def __getitem__(self, idx: int) -> dict:
         row = self.labels.iloc[idx]
         pano_id = row["panorama_id"]
@@ -156,15 +176,16 @@ class PanoMapPairDataset(Dataset):
             "patch": torch.from_numpy(np.ascontiguousarray(patch)).unsqueeze(0),  # (1, S, S)
             "pano_id": pano_id,
             "xy": torch.tensor([x_m, y_m], dtype=torch.float32),
-            "yaw_deg": float(yaw),
+            # float32 tensor (not a Python float) so collated batches stay float32
+            # — MPS rejects float64 tensors when Lightning moves the batch to device
+            "yaw_deg": torch.tensor(float(yaw), dtype=torch.float32),
         }
 
         if self.hard_negatives > 0:
             negs = []
             for _ in range(self.hard_negatives):
-                ang = self.rng.uniform(0, 2 * np.pi)
-                r = self.rng.uniform(*self.hn_range)
-                negs.append(self._patch_at(x_m + r * np.cos(ang), y_m + r * np.sin(ang), yaw))
+                nx, ny = self._negative_xy(x_m, y_m)
+                negs.append(self._patch_at(nx, ny, yaw))
             item["neg_patches"] = torch.from_numpy(
                 np.ascontiguousarray(np.stack(negs))).unsqueeze(1)  # (N, 1, S, S)
 

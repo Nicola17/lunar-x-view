@@ -1,49 +1,120 @@
-# Lunar X-view — Default Configuration
-# ============================================
+# Lunar X-view — Default training configuration
+# ==============================================
+# configs/default.yaml is ALWAYS the base config (scripts/train.py prepends it).
+# Layer extra files with --config (merged left-to-right), then override any key
+# from the CLI with dotlist args:  optimizer.lr=3e-4 model.embed_dim=64
+#
+# Run:    python scripts/train.py
+# Smoke:  python scripts/train.py --config configs/smoke.yaml
+# Sweep:  python scripts/sweep.py --sweep configs/sweeps/lr_margin_grid.yaml
+
+run:
+  name: ""                    # "" = auto (timestamp); sweeps set this per run
+  tags: {}                    # extra MLFlow tags (sweeps stamp run.tags.sweep_id)
+
+seed: 42
 
 # Data
 data:
-  root: ".."                    # Path to data root (parent of solution/)
-  pano_downscale: 4             # Downscale factor for panoramas (6965x706 -> 1741x176)
-  patch_size: 128               # Map patch size in pixels (128px = 640m at 5m/px)
+  root: ""                    # "" = auto-detect (env LUNAR_XVIEW_DATA_ROOT, repo parent, data symlink, main checkout)
+  pano_dirname: "panoramas_200x81"  # on-disk 200x81 cache (docs/project-notes.md §7)
+  pano_downscale: 1           # extra downscale on load (1 = use the cache as-is)
+  patch_size: 64              # map patch side in px (64 px = 320 m at 5 m/px)
+  val_fraction: 0.15          # spatially-blocked val split (held-out grid cells)
+  grid: 8                     # spatial block grid for the split
+  batch_size: 32
+  num_workers: 0              # 0 = in-process loading (simplest on a laptop)
+  subset_train: 0             # >0: cap train set to N seeded-random samples (smoke tests)
+  subset_val: 0               # >0: cap val set likewise
+  edge_margin_m: 250.0        # drop labels closer than this to a map edge (zero-padded patches)
+  hard_negatives: 4           # explicit negative patches per sample (triplet loss)
+  hard_negative_range_m: [400.0, 1000.0]  # offset range; min > patch width (64px = 320m) so negatives don't overlap the positive patch
 
-# Model
+# Model: two independent towers -> shared embedding space
 model:
-  embed_dim: 512                # Embedding dimension for cross-view matching
-  architecture: "cross_view"    # Model architecture type
+  backbone: "conv"            # "conv" | "resnet18" | "resnet34" (ResNet: non-VAE losses only)
+  pretrained: false           # ResNet only: ImageNet1K-V1 weights (cached by torchvision)
+  imagenet_norm: true         # ResNet only: repeat grayscale to RGB + ImageNet normalization
+  in_ch: 1                    # challenge panoramas and map patches are grayscale
+  embed_dim: 128
+  bn_neck: true               # BatchNorm1d on the embedding (ReID "BN neck"): removes the constant component that otherwise collapses cosine similarities at init (verified, see docs/project-notes.md §12)
+  decoder_channels: [128, 64, 32]  # VAE decoders (loss.type vae/vae_pure)
+  pano:
+    channels: [32, 64, 128, 256]   # ConvEncoder only: stride-2 blocks (input 1x81x200)
+    pool_hw: [4, 8]                # ConvEncoder only; ResNet uses global average pooling
+    input_hw: [81, 200]            # input size (panoramas_200x81); VAE decoder output size
+  patch:
+    channels: [32, 64, 128, 256]   # ConvEncoder only: input 1x64x64
+    pool_hw: [4, 4]                # ConvEncoder only; ResNet uses global average pooling
+    input_hw: [64, 64]             # = data.patch_size; VAE decoder output size
 
-# Training
-training:
-  epochs: 20
-  batch_size: 8
-  lr: 1.0e-4
+# Loss: batch-hard triplet margin on cosine similarity (embeddings L2-normalized)
+loss:
+  type: "triplet"          # "triplet" | "infonce" | "vae" (hybrid: InfoNCE on μ + KL + recon) | "vae_pure" (KL + recon only)
+  margin: 0.2              # triplet margin in cosine-similarity units
+  symmetric: true          # also anchor patches against in-batch panos (triplet + infonce + vae)
+  temperature: 0.07        # InfoNCE temperature τ (infonce + vae matching)
+  kl_weight: 0.1           # vae/vae_pure: β_max for the KL term
+  kl_warmup_epochs: 5      # vae/vae_pure: linear 0→kl_weight over the first N epochs
+  recon_weight: 1.0        # vae/vae_pure: weight of the MSE reconstruction term
+
+# Optimizer
+optimizer:
+  lr: 1.0e-3
   weight_decay: 1.0e-4
-  temperature: 0.07             # Contrastive loss temperature
-  num_negatives: 4              # Explicit negatives per sample
-  num_workers: 4
-  augment: true
+  scheduler: "cosine"         # "cosine" | "none"
 
-# Inference / Localization
-inference:
-  coarse_cell_size: 256         # Coarse grid cell (256px = 1280m)
-  fine_window_size: 64          # Fine search window (64px = 320m)
-  top_k: 10                     # Number of coarse cells to refine
-  stride_factor: 2              # Fine search stride = window_size / stride_factor
-
-# Scoring (from competition rules)
-scoring:
-  penalty_free_radius_m: 5.0    # No penalty within this distance
-  penalty_max_radius_m: 100.0   # Max penalty (1.0) beyond this distance
-  beta: 0.028779                # log(100) / 160
-
-# Compute
-device: "auto"                  # "auto", "cuda", "mps", or "cpu"
-
-# Augmentation (src/augmentations.py, src/pair_dataset.py)
+# Augmentation (src/augmentations.py, src/pair_dataset.py; rationale in notes §6)
 augmentation:
-  joint_yaw: true               # world-yaw BOTH views consistently (pano column roll + patch rotation)
-  yaw_range_deg: 180.0          # yaw ~ U(-range, +range); 180 = full circle
-  photometric_pano: true        # gamma/brightness/contrast on panoramas only (pano sun varies; map sun fixed)
-  jitter_m: 0.0                 # patch-center jitter radius in meters (0 = exact label)
-  hard_negatives: 4             # extra negative patches per item (contrastive loss)
-  hard_negative_range_m: [100.0, 1000.0]
+  joint_yaw: false            # orientation is known at test (center=North) — not needed
+  yaw_range_deg: 180.0
+  photometric_pano: true      # gamma/brightness/contrast on panos only (pano sun varies; map sun fixed)
+  jitter_m: 0.0               # patch-center jitter radius in meters (0 = exact label)
+
+# Trainer
+trainer:
+  accelerator: "auto"         # "auto" | "cpu" | "mps" | "cuda"
+  max_epochs: 20
+  log_every_n_steps: 10
+  precision: "32-true"
+  checkpoint_monitor: "val/median_error_m"  # metric for the "best" checkpoint ("" = none)
+  checkpoint_mode: "min"      # "min" | "max"
+  resume: ""                  # "" = fresh; "auto" = continue from checkpoints/<run.name>/last.ckpt; or a path
+
+# Logging / MLFlow
+logging:
+  artifact_every_n_epochs: 1  # embedding-health PNG artifacts (PCA, heatmap, histograms)
+  heatmap_max: 128            # sim-matrix heatmap subset size
+
+# Evaluation / localization validation (scripts/evaluate.py; also run at the end
+# of training when eval.run_after_training=true). Part 1 = the same metrics as
+# training validation; part 2 = the real workflow: precomputed map-patch gallery
+# over a grid of positions + kNN with soft top-k centroid, scored in meters with
+# the official challenge penalty.
+eval:
+  run_after_training: false   # run the localization workflow at the end of train.py
+  gallery_stride_px: 32       # gallery grid stride (32 px = 160 m at 5 m/px)
+  gallery_patch_size: 0       # 0 = use data.patch_size
+  gallery_region_px: []       # optional [x0, y0, x1, y1] pixel bbox (map subset)
+  gallery_max_positions: 0     # >0: seeded random cap on gallery positions (speed)
+  top_k: 10                   # kNN neighbors for the soft centroid read-out
+  temperature: 0.05           # softmax temperature over top-k similarities
+  batch_size: 64              # encoding batch size (gallery + queries)
+  subset_val: 0               # >0: cap query panoramas (seeded) for quick evals
+
+mlflow:
+  experiment: "lunar-xview"
+  tracking_uri: ""            # "" = local sqlite store at <repo>/mlruns/mlflow.db
+  artifact_location: ""       # "" = <repo>/mlruns/artifacts
+
+# --- Reserved for later stages (not read by scripts/train.py yet) ---
+inference:
+  coarse_cell_size: 256       # coarse grid cell (256 px = 1280 m)
+  fine_window_size: 64        # fine search window (64 px = 320 m)
+  top_k: 10                   # coarse cells to refine
+  stride_factor: 2            # fine search stride = window_size / stride_factor
+
+scoring:
+  penalty_free_radius_m: 5.0  # no penalty within this distance
+  penalty_max_radius_m: 100.0 # max penalty (1.0) beyond this distance
+  beta: 0.028779              # log(100) / 160

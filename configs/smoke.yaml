@@ -1,0 +1,47 @@
+# CPU smoke test — tiny model, tiny subsets, 2 epochs.
+# Layered on top of configs/default.yaml (which train.py always loads first):
+#
+#   python scripts/train.py --config configs/smoke.yaml
+#
+# Verifies the full pipeline end to end on a laptop (no GPU): data loading,
+# triplet training, spatially-blocked validation, retrieval + embedding-health
+# metrics, and MLFlow params/metrics/artifacts. A few minutes on CPU.
+
+run:
+  name: "smoke"
+
+seed: 0
+
+data:
+  batch_size: 16
+  num_workers: 0
+  subset_train: 256
+  subset_val: 128
+  hard_negatives: 2
+
+model:
+  embed_dim: 32
+  pano:
+    channels: [16, 32, 64]
+    pool_hw: [2, 4]
+  patch:
+    channels: [16, 32, 64]
+    pool_hw: [2, 2]
+
+trainer:
+  accelerator: "cpu"
+  max_epochs: 2
+  log_every_n_steps: 5
+
+mlflow:
+  experiment: "lunar-xview-smoke"
+
+logging:
+  artifact_every_n_epochs: 1
+  heatmap_max: 64
+
+# quick evaluation settings (small gallery + few queries, for fast checks)
+eval:
+  gallery_stride_px: 64
+  gallery_max_positions: 400
+  subset_val: 64
