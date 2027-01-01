@@ -3,6 +3,7 @@
 > **Status:** Ready for execution
 > **Based on:** `docs/literature-review-paradigms.md` (paradigm analysis) and `docs/algorithm-assessment.md` (data/code findings)
 > **Target:** Another agent picks this up and executes end-to-end
+> **Timeline:** Jan 4 – Feb 26, 2027 (phases below) + March buffer. Challenge ends **Mar 31, 2027**.
 
 ---
 
@@ -11,6 +12,27 @@
 This document is self-contained. Read it top-to-bottom, then execute phases in order.
 Each phase has: **Goal**, **Tasks** (numbered, actionable), **Key papers** (with links),
 **Expected outcome**, and **Definition of done**.
+
+### Timeline Overview (Gantt)
+
+| Phase | Start | End | Key milestone |
+|---|---|---|---|
+| **1. Strong Embedding Baseline** | Jan 4 | Jan 15 | DINOv2 + ring mining + InfoNCE baseline trained |
+| **2. Geometric Alignment** | Jan 18 | Jan 29 | Polar transform A/B tested, approach decided |
+| **3. Coarse-to-Fine Refinement** | Feb 1 | Feb 12 | Two-stage pipeline, sub-5m refinement working |
+| **4. Optimization & Submission** | Feb 15 | Feb 26 | Sweeps done, test submission generated |
+| **Buffer** | Mar 1 | Mar 31 | Final submissions (challenge ends Mar 31) |
+
+```
+January 2027          February 2027         March 2027
+wk1  wk2  wk3  wk4   wk5  wk6  wk7  wk8   wk9  wk10 wk11 wk12
+│    │    │    │     │    │    │    │     │    │    │    │
+├──P1──┤              │    │    │    │     │    │    │    │
+     ├───P2───┤       │    │    │    │     │    │    │    │
+              ├──P3───┤    │    │    │     │    │    │    │
+                   ├───P4───┤    │    │     │    │    │    │
+                        ├──buff──────────────────────────┤
+```
 
 **Prerequisites:**
 - Repo: `Nicola17/lunar-x-view`, branch `Nicola17/kaluga` (or create a new branch from it)
@@ -36,7 +58,7 @@ Each phase has: **Goal**, **Tasks** (numbered, actionable), **Key papers** (with
 
 ---
 
-## 1. Phase 1: Strong Embedding Baseline
+## 1. Phase 1: Strong Embedding Baseline  `Jan 4 – Jan 15`
 
 ### Goal
 Establish a competitive retrieval baseline using modern best practices from the literature.
@@ -135,7 +157,7 @@ python scripts/evaluate.py --config configs/dinov2_baseline.yaml --checkpoint <b
 
 ---
 
-## 2. Phase 2: Geometric Alignment
+## 2. Phase 2: Geometric Alignment  `Jan 18 – Jan 29`
 
 ### Goal
 Add explicit geometric priors to reduce the learning burden and improve cross-area generalization.
@@ -211,7 +233,7 @@ def map_to_polar(patch: np.ndarray, out_hw: tuple[int, int]) -> np.ndarray:
 
 ---
 
-## 3. Phase 3: Coarse-to-Fine Refinement
+## 3. Phase 3: Coarse-to-Fine Refinement  `Feb 1 – Feb 12`
 
 ### Goal
 Achieve sub-5m precision via a dedicated refinement stage after coarse retrieval.
@@ -285,7 +307,7 @@ def localize_two_stage(pano_emb_coarse, pano_img, model, coarse_gallery, lmap, t
 
 ---
 
-## 4. Phase 4: Optimization & Submission
+## 4. Phase 4: Optimization & Submission  `Feb 15 – Feb 26`
 
 ### Goal
 Maximize performance and produce a test set submission.
