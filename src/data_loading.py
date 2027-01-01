@@ -170,10 +170,14 @@ class LunarMap:
 
         Args:
             x_m, y_m: Center coordinates in meters
-            size_px: Patch size in pixels (will be size_px x size_px)
+            size_px: Patch side in pixels (size_px x size_px output)
 
         Returns:
-            Patch as numpy array, zero-padded if out of bounds
+            Patch as numpy array. Out-of-bounds areas are zero-padded, with the
+            visible content placed at its correct offset within the patch (so
+            the patch center always corresponds to (x_m, y_m)). Centers far
+            outside the map yield an all-zero patch instead of crashing
+            (negative-index slicing must never wrap around).
         """
         col, row = self.meters_to_pixel(x_m, y_m)
         cx, cy = int(round(col)), int(round(row))
@@ -181,19 +185,17 @@ class LunarMap:
         half = size_px // 2
         h, w = self.shape
 
-        x0, x1 = max(0, cx - half), min(w, cx + half)
-        y0, y1 = max(0, cy - half), min(h, cy + half)
+        # intended slice in image coords (may exceed bounds)
+        x0, x1 = cx - half, cx + half
+        y0, y1 = cy - half, cy + half
+        # clamp to valid image bounds — never slice with negative indices
+        ix0, ix1 = max(0, x0), min(w, x1)
+        iy0, iy1 = max(0, y0), min(h, y1)
 
-        patch = self.image[y0:y1, x0:x1]
-
-        # Pad if necessary
-        if patch.shape[0] < size_px or patch.shape[1] < size_px:
-            padded = np.zeros((size_px, size_px), dtype=patch.dtype)
-            dy = (size_px - patch.shape[0]) // 2
-            dx = (size_px - patch.shape[1]) // 2
-            padded[dy:dy + patch.shape[0], dx:dx + patch.shape[1]] = patch
-            patch = padded
-
+        patch = np.zeros((size_px, size_px), dtype=self.image.dtype)
+        if ix1 > ix0 and iy1 > iy0:
+            dx, dy = ix0 - x0, iy0 - y0  # content offset within the patch (>= 0)
+            patch[dy:dy + (iy1 - iy0), dx:dx + (ix1 - ix0)] = self.image[iy0:iy1, ix0:ix1]
         return patch
 
     def get_patch_at_pixel(
@@ -202,22 +204,23 @@ class LunarMap:
         row: int,
         size_px: int,
     ) -> np.ndarray:
-        """Extract a patch at pixel coordinates (col, row)."""
+        """Extract a patch at pixel coordinates (col, row).
+
+        Same semantics as ``get_patch``: zero-padded out of bounds, content
+        placed at its correct offset, no negative-index wraparound.
+        """
         half = size_px // 2
         h, w = self.shape
 
-        x0, x1 = max(0, col - half), min(w, col + half)
-        y0, y1 = max(0, row - half), min(h, row + half)
+        x0, x1 = col - half, col + half
+        y0, y1 = row - half, row + half
+        ix0, ix1 = max(0, x0), min(w, x1)
+        iy0, iy1 = max(0, y0), min(h, y1)
 
-        patch = self.image[y0:y1, x0:x1]
-
-        if patch.shape[0] < size_px or patch.shape[1] < size_px:
-            padded = np.zeros((size_px, size_px), dtype=patch.dtype)
-            dy = (size_px - patch.shape[0]) // 2
-            dx = (size_px - patch.shape[1]) // 2
-            padded[dy:dy + patch.shape[0], dx:dx + patch.shape[1]] = patch
-            patch = padded
-
+        patch = np.zeros((size_px, size_px), dtype=self.image.dtype)
+        if ix1 > ix0 and iy1 > iy0:
+            dx, dy = ix0 - x0, iy0 - y0
+            patch[dy:dy + (iy1 - iy0), dx:dx + (ix1 - ix0)] = self.image[iy0:iy1, ix0:ix1]
         return patch
 
 

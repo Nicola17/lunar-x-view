@@ -376,3 +376,17 @@ Standalone evals create their own MLFlow run tagged `stage=localization-eval`.
   models collapse estimates toward the map center — the plot shows it clearly).
   Standalone eval runs are explicitly marked FINISHED (no trainer to finalize).
   Post-training hook tested end-to-end (loc metrics land in the training run).
+- **`LunarMap.get_patch` edge bug [measured, fixed]:** the first full-data
+  training run crashed in a DataLoader worker: hard negatives sampled near map
+  edges produce centers *outside* the map, and the old padding logic sliced with
+  negative indices (Python wraparound → a 3939-row "patch" → broadcast crash).
+  The old code also misaligned edge patches (padding centered instead of
+  anchoring content at its correct offset — up to ~half the pad width of
+  positional error). Rewrote `get_patch`/`get_patch_at_pixel` (clamped slices,
+  content placed at its true offset, far-outside centers → all-zero patch) and
+  made hard-negative sampling resample/clamp into the map (`_negative_xy`).
+  Verified: inside-center patches byte-identical to plain slices (backward
+  compatible), center-pixel invariant over an edge/interior grid, correct
+  top/bottom overflow placement, 150 edge labels × 4 negatives with zero
+  mostly-zero negatives. ~18 % of labels sit within 960 m of an edge (§2), so
+  this would have corrupted or crashed any full-data run.
