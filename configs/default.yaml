@@ -34,17 +34,25 @@ data:
 model:
   embed_dim: 128
   bn_neck: true               # BatchNorm1d on the embedding (ReID "BN neck"): removes the constant component that otherwise collapses cosine similarities at init (verified, see docs/project-notes.md §12)
+  decoder_channels: [128, 64, 32]  # VAE decoders (loss.type vae/vae_pure)
   pano:
     channels: [32, 64, 128, 256]   # stride-2 conv blocks (input 1x81x200)
     pool_hw: [4, 8]                # adaptive pool grid before the embedding head
+    input_hw: [81, 200]            # input size (panoramas_200x81); VAE decoder output size
   patch:
     channels: [32, 64, 128, 256]   # input 1x64x64
     pool_hw: [4, 4]
+    input_hw: [64, 64]             # = data.patch_size; VAE decoder output size
 
 # Loss: batch-hard triplet margin on cosine similarity (embeddings L2-normalized)
 loss:
-  margin: 0.2                 # triplet margin in cosine-similarity units
-  symmetric: true             # also anchor patches against in-batch panos
+  type: "triplet"          # "triplet" | "infonce" | "vae" (hybrid: InfoNCE on μ + KL + recon) | "vae_pure" (KL + recon only)
+  margin: 0.2              # triplet margin in cosine-similarity units
+  symmetric: true          # also anchor patches against in-batch panos (triplet + infonce + vae)
+  temperature: 0.07        # InfoNCE temperature τ (infonce + vae matching)
+  kl_weight: 0.1           # vae/vae_pure: β_max for the KL term
+  kl_warmup_epochs: 5      # vae/vae_pure: linear 0→kl_weight over the first N epochs
+  recon_weight: 1.0        # vae/vae_pure: weight of the MSE reconstruction term
 
 # Optimizer
 optimizer:

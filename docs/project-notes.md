@@ -500,3 +500,17 @@ indicators. If Exp2 ≈ Exp1, the generative latent adds nothing for retrieval (
 the simpler Exp1); if Exp2 > Exp1, explore β/γ. Implementation scope: Exp1 = small
 (one loss branch + config); Exp2 = moderate (μ/logvar heads, decoders, KL+recon
 terms, new metrics, eval-on-μ).
+
+**Update — user decision (go-ahead given):** THREE runs, sequential: exp1-infonce,
+exp2-vae (hybrid as recommended), exp3-vae-pure — a pure VAE baseline where the
+latent only describes the image (recon + KL, NO matching term; user's words: "the
+latent just describes the image and there is no concept of similarity/difference
+with other patches"). exp3 is an ablation: its cross-view retrieval metrics are
+expected near chance (the two towers' latent spaces are independently learned —
+nothing aligns them), which empirically isolates the matching term's contribution;
+its meaningful signals are recon MSE / KL curves. Simplification vs the original
+plan: matching always on μ (no mu|z flag). Implementation: loss.type ∈ {triplet,
+infonce, vae, vae_pure}; VAEEncoder (μ/logvar heads + reparameterize + ConvDecoder),
+config keys loss.temperature / kl_weight / kl_warmup_epochs / recon_weight and
+model.*.input_hw + model.decoder_channels; eval/gallery unchanged (encode_* return
+μ for VAE types). New metrics: train/val kl, recon_mse, kl_collapsed_frac, beta.

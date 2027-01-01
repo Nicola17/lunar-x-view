@@ -44,7 +44,9 @@ def parse_args():
                         "checkpoints/<run.name>/last.ckpt, or pass a path")
     p.add_argument("overrides", nargs="*",
                    help="dotlist overrides, e.g. optimizer.lr=3e-4 trainer.max_epochs=5")
-    return p.parse_args()
+    # parse_intermixed_args allows overrides before/after flags (plain parse_args
+    # silently rejects positionals that follow an optional with nargs="*")
+    return p.parse_intermixed_args()
 
 
 def main():

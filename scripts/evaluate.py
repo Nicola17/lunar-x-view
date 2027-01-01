@@ -45,7 +45,9 @@ def parse_args():
     p.add_argument("--artifact-dir", default=None,
                    help="also write artifact PNGs to this directory")
     p.add_argument("overrides", nargs="*", help="dotlist overrides, e.g. eval.top_k=20")
-    return p.parse_args()
+    # parse_intermixed_args allows overrides before/after flags (plain parse_args
+    # silently rejects positionals that follow an optional with nargs="*")
+    return p.parse_intermixed_args()
 
 
 def main():

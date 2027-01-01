@@ -42,7 +42,7 @@ import torch.nn.functional as F
 import lightning.pytorch as pl
 from lightning.pytorch.utilities.rank_zero import rank_zero_warn
 
-from encoders import ConvEncoder
+from encoders import ConvEncoder, VAEEncoder
 
 
 def _participation_ratio(z: torch.Tensor) -> float:
@@ -122,32 +122,66 @@ def health_metrics(z_pano, z_patch, z_pano_raw, z_patch_raw):
     }
 
 
+def _kl_per_sample(mu, logvar):
+    """KL(q(z|x) || N(0,I)) per sample, summed over latent dims."""
+    return -0.5 * torch.sum(1.0 + logvar - mu.pow(2) - logvar.exp(), dim=1)
+
+
+def _kl_collapsed_frac(mu, logvar):
+    """Fraction of latent dims with ~zero KL (posterior-collapse indicator)."""
+    per_dim = -0.5 * (1.0 + logvar - mu.pow(2) - logvar.exp())  # (B, D)
+    per_dim = per_dim.mean(dim=0)                                # (D,)
+    return float((per_dim < 0.01).float().mean())
+
+
 class CrossViewTripletModule(pl.LightningModule):
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
         m = cfg.model
+        self.loss_type = str(cfg.loss.get("type", "triplet"))
+        if self.loss_type not in ("triplet", "infonce", "vae", "vae_pure"):
+            raise ValueError(
+                f"unknown loss.type {self.loss_type!r}; expected triplet|infonce|vae|vae_pure")
+        self.is_vae = self.loss_type in ("vae", "vae_pure")
         bn_neck = bool(m.get("bn_neck", True))
-        self.pano_encoder = ConvEncoder(
-            channels=list(m.pano.channels), embed_dim=int(m.embed_dim),
-            pool_hw=list(m.pano.pool_hw), bn_neck=bn_neck)
-        self.patch_encoder = ConvEncoder(
-            channels=list(m.patch.channels), embed_dim=int(m.embed_dim),
-            pool_hw=list(m.patch.pool_hw), bn_neck=bn_neck)
+        if self.is_vae:
+            dec_ch = list(m.get("decoder_channels", [128, 64, 32]))
+            self.pano_encoder = VAEEncoder(
+                channels=list(m.pano.channels), embed_dim=int(m.embed_dim),
+                pool_hw=list(m.pano.pool_hw), out_hw=list(m.pano.input_hw),
+                decoder_channels=dec_ch)
+            self.patch_encoder = VAEEncoder(
+                channels=list(m.patch.channels), embed_dim=int(m.embed_dim),
+                pool_hw=list(m.patch.pool_hw), out_hw=list(m.patch.input_hw),
+                decoder_channels=dec_ch)
+        else:
+            self.pano_encoder = ConvEncoder(
+                channels=list(m.pano.channels), embed_dim=int(m.embed_dim),
+                pool_hw=list(m.pano.pool_hw), bn_neck=bn_neck)
+            self.patch_encoder = ConvEncoder(
+                channels=list(m.patch.channels), embed_dim=int(m.embed_dim),
+                pool_hw=list(m.patch.pool_hw), bn_neck=bn_neck)
         self.margin = float(cfg.loss.margin)
         self.symmetric = bool(cfg.loss.symmetric)
+        self.temperature = float(cfg.loss.get("temperature", 0.07))
+        self.kl_weight = float(cfg.loss.get("kl_weight", 0.1))
+        self.kl_warmup = int(cfg.loss.get("kl_warmup_epochs", 5))
+        self.recon_weight = float(cfg.loss.get("recon_weight", 1.0))
         self.artifact_every = int(cfg.logging.artifact_every_n_epochs)
         self.heatmap_max = int(cfg.logging.heatmap_max)
         self._val_outputs = []
 
     # ----- encoding helpers (raw + L2-normalized) -----
+    # For VAE types the "raw" embedding is μ (deterministic), so evaluation,
+    # the gallery and scripts/evaluate.py work unchanged on μ.
 
     def encode_pano(self, pano):
-        raw = self.pano_encoder(pano)
+        raw = self.pano_encoder.encode(pano)[0] if self.is_vae else self.pano_encoder(pano)
         return raw, F.normalize(raw, p=2, dim=1)
 
     def encode_patch(self, patch):
-        raw = self.patch_encoder(patch)
+        raw = self.patch_encoder.encode(patch)[0] if self.is_vae else self.patch_encoder(patch)
         return raw, F.normalize(raw, p=2, dim=1)
 
     # ----- loss -----
@@ -168,34 +202,114 @@ class CrossViewTripletModule(pl.LightningModule):
         active = (losses > 0).float().mean()
         return losses.mean(), sim_pos.mean(), hardest.mean(), active
 
+    def _encode_negs(self, batch):
+        """Explicit hard-negative patches -> (B, N, D) normalized embeddings (None if absent)."""
+        if batch.get("neg_patches") is None:
+            return None
+        B, N, C, H, W = batch["neg_patches"].shape
+        neg_flat = batch["neg_patches"].reshape(B * N, C, H, W)
+        _, z_neg_flat = self.encode_patch(neg_flat)
+        return z_neg_flat.reshape(B, N, -1)
+
+    @torch.no_grad()
+    def _sim_stats(self, z_anchor, z_pos, z_extra_negs=None):
+        """(mean positive sim, mean hardest-negative sim) — logged for all loss types."""
+        sim_pos = (z_anchor * z_pos).sum(dim=1)
+        sim_matrix = z_anchor @ z_pos.T
+        sim_matrix.fill_diagonal_(-1.0)
+        hardest = sim_matrix.max(dim=1).values
+        if z_extra_negs is not None:
+            extra = torch.bmm(z_extra_negs, z_anchor.unsqueeze(2)).squeeze(2)
+            hardest = torch.maximum(hardest, extra.max(dim=1).values)
+        return sim_pos.mean(), hardest.mean()
+
+    def _infonce_loss(self, z_anchor, z_pos, z_extra_negs=None):
+        """InfoNCE: cross-entropy of picking the positive among all candidates.
+
+        logits (B, B+N): column j < B is in-batch candidate j (column i is the
+        positive for row i); columns B.. are the explicit hard negatives.
+        Loss ≈ log(B+N) at random chance — an absolute reference in the curves.
+        """
+        B = z_anchor.shape[0]
+        parts = [(z_anchor @ z_pos.T) / self.temperature]
+        if z_extra_negs is not None:
+            extra = torch.bmm(z_extra_negs, z_anchor.unsqueeze(2)).squeeze(2) / self.temperature
+            parts.append(extra)
+        logits = torch.cat(parts, dim=1)
+        targets = torch.arange(B, device=z_anchor.device)
+        return F.cross_entropy(logits, targets)
+
     def training_step(self, batch, batch_idx):
+        if self.is_vae:
+            return self._vae_training_step(batch)
+
         z_pano_raw, z_pano = self.encode_pano(batch["pano"])
         z_pos_raw, z_pos = self.encode_patch(batch["patch"])
-
-        z_negs = None
-        if batch.get("neg_patches") is not None:
-            B, N, C, H, W = batch["neg_patches"].shape
-            neg_flat = batch["neg_patches"].reshape(B * N, C, H, W)
-            _, z_neg_flat = self.encode_patch(neg_flat)
-            z_negs = z_neg_flat.reshape(B, N, -1)
-
-        loss_a, pos_a, neg_a, act_a = self._triplet_loss(z_pano, z_pos, z_negs)
-        loss, pos_sim, neg_sim, active = loss_a, pos_a, neg_a, act_a
-        if self.symmetric:
-            # patch-anchored direction: in-batch panos only (explicit negs are patches)
-            loss_b, pos_b, neg_b, act_b = self._triplet_loss(z_pos, z_pano)
-            loss = 0.5 * (loss_a + loss_b)
-            pos_sim = 0.5 * (pos_a + pos_b)
-            neg_sim = 0.5 * (neg_a + neg_b)
-            active = 0.5 * (act_a + act_b)
-
+        z_negs = self._encode_negs(batch)
         B = batch["pano"].shape[0]
+
+        if self.loss_type == "infonce":
+            loss = self._infonce_loss(z_pano, z_pos, z_negs)
+            if self.symmetric:
+                # patch-anchored direction: in-batch panos only (explicit negs are patches)
+                loss = 0.5 * (loss + self._infonce_loss(z_pos, z_pano))
+            pos_sim, neg_sim = self._sim_stats(z_pano, z_pos, z_negs)
+            self.log("train/pos_sim", pos_sim, on_step=False, on_epoch=True, batch_size=B)
+            self.log("train/hardest_neg_sim", neg_sim, on_step=False, on_epoch=True, batch_size=B)
+        else:  # triplet (default) — unchanged
+            loss_a, pos_a, neg_a, act_a = self._triplet_loss(z_pano, z_pos, z_negs)
+            loss, pos_sim, neg_sim, active = loss_a, pos_a, neg_a, act_a
+            if self.symmetric:
+                # patch-anchored direction: in-batch panos only (explicit negs are patches)
+                loss_b, pos_b, neg_b, act_b = self._triplet_loss(z_pos, z_pano)
+                loss = 0.5 * (loss_a + loss_b)
+                pos_sim = 0.5 * (pos_a + pos_b)
+                neg_sim = 0.5 * (neg_a + neg_b)
+                active = 0.5 * (act_a + act_b)
+            self.log("train/pos_sim", pos_sim, on_step=False, on_epoch=True, batch_size=B)
+            self.log("train/hardest_neg_sim", neg_sim, on_step=False, on_epoch=True, batch_size=B)
+            self.log("train/active_triplets", active, on_step=False, on_epoch=True, batch_size=B)
+
+        self.log("train/loss", loss, on_step=True, on_epoch=True, prog_bar=True, batch_size=B)
+        self.log("train/pano_raw_norm", z_pano_raw.norm(dim=1).mean(), on_step=False, on_epoch=True, batch_size=B)
+        self.log("train/patch_raw_norm", z_pos_raw.norm(dim=1).mean(), on_step=False, on_epoch=True, batch_size=B)
+        return loss
+
+    def _vae_training_step(self, batch):
+        """VAE variants: hybrid (InfoNCE on μ + KL + recon) or pure (KL + recon only)."""
+        B = batch["pano"].shape[0]
+        mu_p, lv_p, _, recon_p = self.pano_encoder.forward_full(batch["pano"], sample=True)
+        mu_m, lv_m, _, recon_m = self.patch_encoder.forward_full(batch["patch"], sample=True)
+
+        recon = F.mse_loss(recon_p, batch["pano"]) + F.mse_loss(recon_m, batch["patch"])
+        kl = 0.5 * (_kl_per_sample(mu_p, lv_p).mean() + _kl_per_sample(mu_m, lv_m).mean())
+        collapsed = 0.5 * (_kl_collapsed_frac(mu_p, lv_p) + _kl_collapsed_frac(mu_m, lv_m))
+        beta = self.kl_weight * min(1.0, float(self.current_epoch + 1) / max(1, self.kl_warmup))
+
+        # matching statistics on μ (normalized) — logged for all VAE variants
+        zn_p = F.normalize(mu_p, p=2, dim=1)
+        zn_m = F.normalize(mu_m, p=2, dim=1)
+        z_negs = self._encode_negs(batch)
+        pos_sim, neg_sim = self._sim_stats(zn_p, zn_m, z_negs)
+
+        if self.loss_type == "vae":  # hybrid: InfoNCE matching on μ + generative terms
+            loss_match = self._infonce_loss(zn_p, zn_m, z_negs)
+            if self.symmetric:
+                loss_match = 0.5 * (loss_match + self._infonce_loss(zn_m, zn_p))
+            loss = loss_match + beta * kl + self.recon_weight * recon
+            self.log("train/match_loss", loss_match, on_step=False, on_epoch=True, batch_size=B)
+        else:  # vae_pure: generative baseline, no matching term
+            loss = beta * kl + self.recon_weight * recon
+
         self.log("train/loss", loss, on_step=True, on_epoch=True, prog_bar=True, batch_size=B)
         self.log("train/pos_sim", pos_sim, on_step=False, on_epoch=True, batch_size=B)
         self.log("train/hardest_neg_sim", neg_sim, on_step=False, on_epoch=True, batch_size=B)
-        self.log("train/active_triplets", active, on_step=False, on_epoch=True, batch_size=B)
-        self.log("train/pano_raw_norm", z_pano_raw.norm(dim=1).mean(), on_step=False, on_epoch=True, batch_size=B)
-        self.log("train/patch_raw_norm", z_pos_raw.norm(dim=1).mean(), on_step=False, on_epoch=True, batch_size=B)
+        self.log("train/kl", kl, on_step=False, on_epoch=True, batch_size=B)
+        self.log("train/recon_mse", recon, on_step=False, on_epoch=True, batch_size=B)
+        self.log("train/kl_collapsed_frac", collapsed, on_step=False, on_epoch=True, batch_size=B)
+        self.log("train/beta", beta, on_step=False, on_epoch=True, batch_size=B)
+        self.log("train/pano_raw_norm", mu_p.norm(dim=1).mean(), on_step=False, on_epoch=True, batch_size=B)
+        self.log("train/patch_raw_norm", mu_m.norm(dim=1).mean(), on_step=False, on_epoch=True, batch_size=B)
         return loss
 
     def on_train_batch_end(self, outputs, batch, batch_idx):
@@ -225,8 +339,23 @@ class CrossViewTripletModule(pl.LightningModule):
         self._val_outputs = []
 
     def validation_step(self, batch, batch_idx):
-        z_pano_raw, z_pano = self.encode_pano(batch["pano"])
-        z_patch_raw, z_patch = self.encode_patch(batch["patch"])
+        if self.is_vae:
+            mu_p, lv_p = self.pano_encoder.encode(batch["pano"])
+            mu_m, lv_m = self.patch_encoder.encode(batch["patch"])
+            z_pano_raw, z_patch_raw = mu_p, mu_m
+            z_pano = F.normalize(mu_p, p=2, dim=1)
+            z_patch = F.normalize(mu_m, p=2, dim=1)
+            B = batch["pano"].shape[0]
+            recon = (F.mse_loss(self.pano_encoder.decode(mu_p), batch["pano"])
+                     + F.mse_loss(self.patch_encoder.decode(mu_m), batch["patch"]))
+            kl = 0.5 * (_kl_per_sample(mu_p, lv_p).mean() + _kl_per_sample(mu_m, lv_m).mean())
+            collapsed = 0.5 * (_kl_collapsed_frac(mu_p, lv_p) + _kl_collapsed_frac(mu_m, lv_m))
+            self.log("val/kl", kl, on_epoch=True, batch_size=B)
+            self.log("val/recon_mse", recon, on_epoch=True, batch_size=B)
+            self.log("val/kl_collapsed_frac", collapsed, on_epoch=True, batch_size=B)
+        else:
+            z_pano_raw, z_pano = self.encode_pano(batch["pano"])
+            z_patch_raw, z_patch = self.encode_patch(batch["patch"])
         out = {
             "z_pano": z_pano.detach().cpu(),
             "z_patch": z_patch.detach().cpu(),
