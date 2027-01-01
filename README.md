@@ -34,12 +34,16 @@ solution/
 ├── data/               # Symlink to ../ (data lives outside git)
 ├── notebooks/          # Jupyter notebooks for exploration
 ├── src/                # Source code
-│   ├── data_loading.py
-│   ├── models.py
-│   ├── training.py
-│   └── inference.py
-├── configs/            # Experiment configs
-├── scripts/            # Data conversion utilities (e.g. convert_panoramas.py)
+│   ├── data_loading.py # Map/labels/panorama loading, coordinate conversions
+│   ├── augmentations.py, pair_dataset.py, datamodule.py  # (pano, patch) pairs + splits
+│   ├── config.py       # YAML config loading, overrides, path resolution
+│   ├── encoders.py     # CNN encoders (panorama tower + map-patch tower)
+│   ├── triplet_module.py  # LightningModule: triplet loss + metrics + MLFlow artifacts
+│   ├── lit_data.py     # Lightning DataModule
+│   ├── embedding_viz.py   # embedding-health plots (PCA, heatmaps, histograms)
+│   ├── models.py, training.py, inference.py, scoring.py  # earlier scaffold
+├── configs/            # Experiment configs (default.yaml, smoke.yaml, sweeps/)
+├── scripts/            # train.py, sweep.py, convert_panoramas.py
 ├── docs/               # Project notes: verified facts, conventions, decisions
 └── submissions/        # Submission files (gitignored)
 ```
@@ -77,13 +81,44 @@ pip install torch torchvision numpy pillow pandas matplotlib scikit-learn
 - **Role:** AI-assisted development and repository maintenance
 - **This update:** Added this agent note to the README in the current working tree.
 
+## Training (PyTorch Lightning + MLFlow)
+
+First end-to-end baseline: two CNN encoders (panorama + map patch) into a shared
+embedding space, trained with a batch-hard triplet loss. Everything is configured
+through YAML files and reported to MLFlow (metrics + embedding-health plots).
+
+```bash
+# One-time setup (uv)
+uv venv .venv --python 3.12
+uv pip install --python .venv/bin/python -r requirements.txt
+
+# Smoke test: full pipeline on CPU in ~1 minute (tiny model, 256 samples, 2 epochs)
+.venv/bin/python scripts/train.py --config configs/smoke.yaml
+
+# Real run (configs/default.yaml is always the base; --config layers on top;
+# trailing key=value args override anything)
+.venv/bin/python scripts/train.py trainer.max_epochs=20 data.num_workers=4
+
+# Hyperparameter sweep (grid or random), defined in YAML
+.venv/bin/python scripts/sweep.py --sweep configs/sweeps/lr_margin_grid.yaml
+
+# Inspect runs, metrics and embedding-health plots
+.venv/bin/mlflow ui --backend-store-uri sqlite:///$PWD/mlruns/mlflow.db
+```
+
+See `docs/project-notes.md` §12 for the loss definition, the full metric list,
+and how to read the embedding-health plots. Data root is auto-detected
+(`LUNAR_XVIEW_DATA_ROOT` env var overrides); panoramas come from the 200×81
+on-disk cache by default.
+
 ## Status
 
 - [x] Python environment set up (`.venv`, Python 3.12, torch 2.16 + MPS)
 - [x] Extract `train.zip` and verify data assumptions (see `docs/project-notes.md` §2–§4)
 - [x] Convert panoramas to the 200×81 on-disk cache (`panoramas_200x81/`, see §7 of the notes)
+- [x] End-to-end training infrastructure: Lightning + triplet loss + MLFlow reporting + YAML configs + sweeps (§12 of the notes)
 - [ ] Download/extract `test.zip` and verify test-map illumination
-- [ ] Train baseline model (next workspace)
+- [ ] Train the baseline properly (full data, more epochs) and evaluate on the spatially-blocked val split
 
 ## References
 

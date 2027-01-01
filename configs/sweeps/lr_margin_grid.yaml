@@ -1,0 +1,27 @@
+# Example grid sweep over learning rate and triplet margin.
+#
+#   python scripts/sweep.py --sweep configs/sweeps/lr_margin_grid.yaml
+#   python scripts/sweep.py --sweep configs/sweeps/lr_margin_grid.yaml --dry-run
+#
+# Runs are layered on configs/default.yaml + base_configs below, tagged
+# sweep_id=lr-margin-grid-v1 in MLFlow, and summarized (sorted by
+# val/median_error_m) into sweep_results/lr-margin-grid-v1/summary.csv.
+# This example uses the smoke config as its base so it stays CPU-cheap;
+# drop the base_configs line (or point at your own config) for real sweeps.
+
+sweep_id: "lr-margin-grid-v1"
+base_configs: ["configs/smoke.yaml"]
+method: "grid"                 # "grid" | "random" (random uses n_runs + random_seed)
+n_runs: 6                      # random search only
+random_seed: 0
+
+parameters:
+  optimizer.lr: [1.0e-4, 1.0e-3]
+  loss.margin: [0.1, 0.3]
+
+fixed:
+  trainer.max_epochs: 2
+
+run:
+  name_prefix: "sweep-lr-margin"
+  max_parallel: 1              # sequential on a CPU laptop; raise for multiple cores

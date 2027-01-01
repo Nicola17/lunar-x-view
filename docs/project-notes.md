@@ -23,7 +23,7 @@ workspace. Facts are tagged **[official]** (quoted from challenge pages, fetched
 - **Repo conventions:** see `AGENTS.md` — every notebook code cell gets a
   goal/how/interpretation doc cell above it; execute notebooks before committing; data lives
   outside git.
-- **Code state:** everything from this session is on `main` (PRs #2, #3, #4 all merged) — see §10 for the map.
+- **Code state:** everything from the exploration sessions is on `main` (PRs #2, #3, #4 all merged) — see §10 for the map. The training infrastructure (Lightning + triplet loss + MLFlow + YAML configs + sweeps) is new in this workspace — see §12.
 
 ---
 
@@ -222,9 +222,104 @@ See `AGENTS.md` (on `main`, merged via PR #4):
 
 1. Verify `test.zip` finished downloading; extract it; re-measure the test-map sun direction
    (crater-shadow method, §3.2) and compare metadata with train.
-2. Choose an architecture (§5 references) and implement the two-tower contrastive baseline;
-   evaluate on a spatially-blocked validation split (§4).
+2. ~~Choose an architecture (§5 references) and implement the two-tower contrastive baseline;
+   evaluate on a spatially-blocked validation split (§4).~~ → DONE in §12 (triplet-loss
+   baseline; InfoNCE/DeiT-S remains an option for the next iteration).
 3. Optional A/B: joint-yaw augmentation on/off (flag `yaw_augment` exists in `src/pair_dataset.py` on `main`).
 4. Decide whether to fix the stale angle helpers in `src/data_loading.py` on `main` (§3.1).
 5. Before any submission: disclose AI-agent usage on the Kelvins Discussion board (§5) —
    submissions are human-only, 1 per 24 h.
+
+## 12. Training infrastructure — DECIDED & VERIFIED (Lightning + MLFlow + YAML)
+
+First end-to-end training pipeline, implemented and smoke-verified on CPU (no GPU needed).
+
+**Stack:** PyTorch + Lightning 2.x, MLFlow 3.x (local sqlite store at `mlruns/mlflow.db`,
+artifacts in `mlruns/artifacts/`; the plain filesystem backend is deprecated in MLFlow 3.x),
+OmegaConf YAML configs. Install: `uv venv .venv --python 3.12 && uv pip install --python .venv/bin/python -r requirements.txt`.
+
+**Files:**
+
+| Content | Location |
+|---|---|
+| Config system (YAML merge + dotlist overrides + data-root auto-detect) | `src/config.py` |
+| CNN encoders (two independent towers) | `src/encoders.py` |
+| LightningModule: triplet loss, metrics, MLFlow artifacts | `src/triplet_module.py` |
+| Lightning DataModule (reuses `pair_dataset.py`) | `src/lit_data.py` |
+| Embedding-health plots (Agg backend) | `src/embedding_viz.py` |
+| Training entry point | `scripts/train.py` |
+| Sweep launcher (grid/random) | `scripts/sweep.py` |
+| Configs | `configs/default.yaml` (always the base), `configs/smoke.yaml` (CPU smoke), `configs/sweeps/*.yaml` |
+
+**Model:** two independent CNN towers (stride-2 Conv-BN-ReLU blocks + adaptive pool to a
+coarse grid + linear head) map a 200×81 panorama and a 64×64 map patch (320 m) to a shared
+D-dim embedding (default D=128), L2-normalized. Normalization structurally prevents the
+all-zeros collapse; the triplet margin prevents constant-vector collapse.
+
+**Loss (defined for this first implementation):** batch-hard triplet margin loss on cosine
+similarity, `L = relu(sim(anchor, hardest_neg) − sim(anchor, pos) + margin)` (margin 0.2).
+Anchor = panorama, positive = its map patch; negatives = all other in-batch patches **plus**
+explicit hard negatives sampled 400–1000 m away (`data.hard_negatives`; min offset > patch
+width 320 m so negatives never overlap the positive patch — at 100–300 m offsets the
+"negative" shares most of its terrain with the positive and fights the positive pull).
+`loss.symmetric=true` also anchors patches against in-batch panos so both towers train in
+both directions.
+
+**Verified finding — embedding collapse at init, fixed with a BN neck [measured]:** the
+first smoke runs exposed (via the health metrics, exactly as intended) that training was
+stuck at the margin floor: `pos_sim ≈ hardest_neg_sim`, loss flat, recall flat. Diagnosis
+on untrained encoders: the pooled post-ReLU features are tiny at init, so the fc **bias**
+dominated the embedding — every input mapped to nearly the same vector (train-mode offdiag
+cosine +0.75 pano / +0.41 patch; 99 % of the embedding direction was the common mean).
+Cosine triplet loss then has no per-sample signal (pushing positives up pushes all
+negatives up equally — a degenerate equilibrium). Fix: **BN neck** (`model.bn_neck: true`,
+BatchNorm1d on the embedding, fc bias removed) — standard ReID/metric-learning practice.
+After the fix, train-mode init offdiag cosine ≈ −0.01 (healthy spread) and an 8-epoch CPU
+demo showed real learning: val offdiag cos 0.98 → 0.07, recall@5 0.02 → 0.10 (monotonic),
+loss 0.34 → 0.21. Without the fix the same demo was completely flat (loss 0.201 = margin
+floor for all 8 epochs, recall@5 0.02 throughout).
+
+**Config system:** `configs/default.yaml` is always the base; `--config` layers YAML files
+left-to-right; trailing `key=value` CLI args (OmegaConf dotlist) override everything.
+Data root auto-detects (env `LUNAR_XVIEW_DATA_ROOT` → config → repo parent → `data` symlink →
+main git checkout, so Orca worktrees work out of the box). Every run logs the full flattened
+config as MLFlow params + `config/resolved_config.yaml` artifact.
+
+**Hyperparameter search:** `scripts/sweep.py --sweep <yaml>` runs grid or random search over
+YAML-defined parameters; each run is a normal training run tagged `sweep_id=<id>`; afterwards
+a summary sorted by `val/median_error_m` is printed and saved to
+`sweep_results/<id>/summary.csv` (per-run logs in the same dir). Sequential by default
+(`run.max_parallel`), sqlite backend allows parallelism. Example:
+`configs/sweeps/lr_margin_grid.yaml`. (Optuna integration is a possible later step; the
+YAML+dotlist mechanism already covers grid/random search without new dependencies.)
+
+**MLFlow reporting — what to look at** (all verified present in a real run):
+
+- *Loss components* (`train/*`, per step + epoch): `loss`, `pos_sim`, `hardest_neg_sim`,
+  `active_triplets` (fraction of triplets violating the margin — should fall toward 0),
+  `grad_norm`, `pano/patch_raw_norm`, `lr-AdamW`.
+- *Retrieval quality* (`val/*`, spatially-blocked split): `recall_top1/5/10`, `median_rank`,
+  and the challenge-relevant **geographic** metrics: `median_error_m`, `mean_error_m`,
+  `p90_error_m`, `frac_within_5m`, `frac_within_100m` (top-1 retrieved patch center vs true
+  position — robust to the ~131 m pano spacing where recall@k underestimates quality).
+- *Embedding health* (`val/*`): `pano/patch_participation_ratio` (effective dimensionality;
+  healthy ≈ min(N, D), collapse → 1), `pano/patch_offdiag_cos` (mean pairwise cosine;
+  collapse → 1), `pano/patch_raw_norm_mean/std` (pre-normalization; shrinking = dying head),
+  `pano/patch_dim_std_mean` (per-dimension spread; collapse → 0), `pos_sim` vs
+  `hardest_neg_sim` (the achieved margin gap).
+- *Artifacts* (`embedding_health/`, every `logging.artifact_every_n_epochs` epochs):
+  `embedding_pca_eXXX.png` (PCA of both embedding spaces colored by ground-truth x/y —
+  healthy embeddings show smooth spatial structure), `similarity_heatmap_eXXX.png`
+  (pano×patch cosine matrix; diagonal should light up), `sim_histograms_eXXX.png`
+  (positive vs hardest-negative distributions; the gap between them is the achieved margin).
+
+**Verification done (CPU, this laptop):** `configs/smoke.yaml` (256 train / 128 val samples,
+2 epochs, tiny model) runs end-to-end in ~1 min; MLFlow run contains 42 params, 31 metrics
+with per-epoch history, resolved-config artifact, and 3 plots × 2 epochs (valid PNGs);
+`mlflow ui --backend-store-uri sqlite:///$PWD/mlruns/mlflow.db` serves the runs (HTTP 200);
+the example 4-run grid sweep completed 4/4 with correct tags/params and a sorted summary CSV.
+An 8-epoch demo (1024 train / 256 val, default architecture) initially exposed the
+init-collapse described above (flat loss/recall); after the BN-neck fix two such demos
+learn (recall@5 0.02 → 0.07–0.10, recall@1 up to 4×, val offdiag cos → 0.07, loss
+0.33 → 0.21). Remaining slowness is a training-config question (epochs/data/lr/mining —
+what the sweep infra is for), not an infrastructure one.

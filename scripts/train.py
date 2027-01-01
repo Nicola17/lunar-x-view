@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""
+End-to-end training entry point (PyTorch Lightning + MLFlow).
+
+Usage:
+    python scripts/train.py                          # configs/default.yaml
+    python scripts/train.py --config configs/smoke.yaml
+    python scripts/train.py --config configs/smoke.yaml optimizer.lr=3e-4 model.embed_dim=64
+
+``configs/default.yaml`` is always the base; each ``--config`` layers a YAML
+on top (merged left-to-right); trailing ``key=value`` args (OmegaConf
+dotlist) override everything. Every run logs params, metrics and
+embedding-health artifacts to MLFlow (local sqlite store at ./mlruns/mlflow.db
+by default; inspect with ``mlflow ui --backend-store-uri sqlite:///<repo>/mlruns/mlflow.db``).
+"""
+
+import argparse
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+import lightning.pytorch as pl
+from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint
+from lightning.pytorch.loggers import MLFlowLogger
+from omegaconf import OmegaConf
+
+from config import (flatten_config, load_config, resolve_artifact_location,
+                    resolve_tracking_uri)
+from lit_data import PairDataModule
+from triplet_module import CrossViewTripletModule
+
+
+def parse_args():
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--config", action="append", default=[],
+                   help="YAML config layered on top of configs/default.yaml; repeatable")
+    p.add_argument("overrides", nargs="*",
+                   help="dotlist overrides, e.g. optimizer.lr=3e-4 trainer.max_epochs=5")
+    return p.parse_args()
+
+
+def main():
+    args = parse_args()
+    config_paths = [str(REPO_ROOT / "configs" / "default.yaml")] + [
+        str(REPO_ROOT / c) if not Path(c).is_absolute() else c for c in args.config]
+    cfg = load_config(config_paths, args.overrides)
+
+    pl.seed_everything(int(cfg.seed), workers=True)
+
+    run_name = str(cfg.run.get("name") or "") or datetime.now().strftime("run-%Y%m%d-%H%M%S")
+    tracking_uri = resolve_tracking_uri(cfg.mlflow.get("tracking_uri") or None)
+    tags = {str(k): str(v) for k, v in (cfg.run.get("tags") or {}).items()}
+
+    mlf_logger = MLFlowLogger(
+        experiment_name=str(cfg.mlflow.experiment),
+        run_name=run_name,
+        tracking_uri=tracking_uri,
+        artifact_location=resolve_artifact_location(
+            cfg.mlflow.get("artifact_location") or None),
+        tags=tags,
+    )
+    _ = mlf_logger.experiment  # create the run eagerly so run_id is available
+
+    model = CrossViewTripletModule(cfg)
+    datamodule = PairDataModule(cfg)
+
+    checkpoint = ModelCheckpoint(
+        dirpath=str(REPO_ROOT / "checkpoints" / run_name),
+        monitor="val/median_error_m",
+        mode="min",
+        save_top_k=1,
+        save_last=True,
+        filename="best-epoch{epoch:02d}",
+    )
+    lr_monitor = LearningRateMonitor(logging_interval="epoch")
+
+    trainer = pl.Trainer(
+        accelerator=str(cfg.trainer.accelerator),
+        devices=1,
+        max_epochs=int(cfg.trainer.max_epochs),
+        logger=mlf_logger,
+        callbacks=[checkpoint, lr_monitor],
+        log_every_n_steps=int(cfg.trainer.log_every_n_steps),
+        precision=str(cfg.trainer.precision),
+        num_sanity_val_steps=0,  # val metrics/artifacts are epoch-end; skip the sanity pass
+    )
+
+    # full resolved config: flattened as MLFlow params + raw YAML artifact
+    mlf_logger.log_hyperparams(flatten_config(cfg))
+    with tempfile.TemporaryDirectory() as tmp:
+        config_path = Path(tmp) / "resolved_config.yaml"
+        config_path.write_text(OmegaConf.to_yaml(cfg))
+        mlf_logger.experiment.log_artifact(
+            mlf_logger.run_id, str(config_path), artifact_path="config")
+
+    print(f"MLFlow tracking URI : {tracking_uri}")
+    print(f"MLFlow experiment   : {cfg.mlflow.experiment}")
+    print(f"Run name            : {run_name}")
+    print(f"Run ID              : {mlf_logger.run_id}")
+    print(f"Inspect with        : mlflow ui --backend-store-uri {tracking_uri}")
+
+    trainer.fit(model, datamodule=datamodule)
+
+    print(f"\nDone. MLFlow run ID: {mlf_logger.run_id}")
+    print(f"Open the UI: mlflow ui --backend-store-uri {tracking_uri}")
+
+
+if __name__ == "__main__":
+    main()
