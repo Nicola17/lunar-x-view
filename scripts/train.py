@@ -39,6 +39,9 @@ def parse_args():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", action="append", default=[],
                    help="YAML config layered on top of configs/default.yaml; repeatable")
+    p.add_argument("--resume", nargs="?", const="auto", default=None,
+                   help="resume from a checkpoint: '--resume auto' continues from "
+                        "checkpoints/<run.name>/last.ckpt, or pass a path")
     p.add_argument("overrides", nargs="*",
                    help="dotlist overrides, e.g. optimizer.lr=3e-4 trainer.max_epochs=5")
     return p.parse_args()
@@ -115,7 +118,24 @@ def main():
     print(f"Run ID              : {mlf_logger.run_id}")
     print(f"Inspect with        : mlflow ui --backend-store-uri {tracking_uri}")
 
-    trainer.fit(model, datamodule=datamodule)
+    # optional resume (utils on memory-constrained machines: an OOM-killed run
+    # can continue from its last epoch; metrics keep their global steps, the
+    # resumed segment appears as a new MLFlow run with the same name)
+    resume = args.resume if args.resume is not None else (str(cfg.trainer.get("resume") or "") or None)
+    ckpt_path = None
+    if resume:
+        if resume == "auto":
+            cand = REPO_ROOT / "checkpoints" / run_name / "last.ckpt"
+            if cand.exists():
+                ckpt_path = str(cand)
+            else:
+                print("--resume auto: no existing last.ckpt found, starting fresh")
+        else:
+            ckpt_path = resume
+    if ckpt_path:
+        print(f"Resuming from       : {ckpt_path}")
+
+    trainer.fit(model, datamodule=datamodule, ckpt_path=ckpt_path)
 
     # optional post-training localization validation (part 2 of the eval;
     # part 1 metrics were already logged every epoch during training)

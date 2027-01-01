@@ -390,3 +390,12 @@ Standalone evals create their own MLFlow run tagged `stage=localization-eval`.
   top/bottom overflow placement, 150 edge labels × 4 negatives with zero
   mostly-zero negatives. ~18 % of labels sit within 960 m of an edge (§2), so
   this would have corrupted or crashed any full-data run.
+- **8 GB RAM constraint [measured]:** this laptop has 8 GiB total, mostly used by
+  user apps (Firefox etc.); 8 spawn DataLoader workers (~300 MB each, torch
+  re-import) got a worker OOM-killed (signal 9) mid-run. Mitigations now in
+  place: `num_workers=2` for real runs, a local data copy at `cache/lunar-x-view`
+  (95 MB, gitignored; `data.root=cache/lunar-x-view`) so few workers suffice,
+  and `--resume auto` / `trainer.resume` support in `scripts/train.py`
+  (continues from `checkpoints/<run.name>/last.ckpt`; verified: a resumed run
+  starts at the saved epoch and metric steps continue from the restored
+  global_step; the resumed segment appears as a new MLFlow run of the same name).

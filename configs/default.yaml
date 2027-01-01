@@ -67,6 +67,7 @@ trainer:
   precision: "32-true"
   checkpoint_monitor: "val/median_error_m"  # metric for the "best" checkpoint ("" = none)
   checkpoint_mode: "min"      # "min" | "max"
+  resume: ""                  # "" = fresh; "auto" = continue from checkpoints/<run.name>/last.ckpt; or a path
 
 # Logging / MLFlow
 logging:
