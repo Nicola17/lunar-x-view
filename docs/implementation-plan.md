@@ -3,7 +3,6 @@
 > **Status:** Ready for execution
 > **Based on:** `docs/literature-review-paradigms.md` (paradigm analysis) and `docs/algorithm-assessment.md` (data/code findings)
 > **Target:** Another agent picks this up and executes end-to-end
-> **Estimated effort:** 6-8 weeks (1 agent, full-time)
 
 ---
 
@@ -37,7 +36,7 @@ Each phase has: **Goal**, **Tasks** (numbered, actionable), **Key papers** (with
 
 ---
 
-## 1. Phase 1: Strong Embedding Baseline (Weeks 1-2)
+## 1. Phase 1: Strong Embedding Baseline
 
 ### Goal
 Establish a competitive retrieval baseline using modern best practices from the literature.
@@ -136,7 +135,7 @@ python scripts/evaluate.py --config configs/dinov2_baseline.yaml --checkpoint <b
 
 ---
 
-## 2. Phase 2: Geometric Alignment (Weeks 3-4)
+## 2. Phase 2: Geometric Alignment
 
 ### Goal
 Add explicit geometric priors to reduce the learning burden and improve cross-area generalization.
@@ -212,7 +211,7 @@ def map_to_polar(patch: np.ndarray, out_hw: tuple[int, int]) -> np.ndarray:
 
 ---
 
-## 3. Phase 3: Coarse-to-Fine Refinement (Weeks 5-6)
+## 3. Phase 3: Coarse-to-Fine Refinement
 
 ### Goal
 Achieve sub-5m precision via a dedicated refinement stage after coarse retrieval.
@@ -286,7 +285,7 @@ def localize_two_stage(pano_emb_coarse, pano_img, model, coarse_gallery, lmap, t
 
 ---
 
-## 4. Phase 4: Optimization & Submission (Weeks 7-8)
+## 4. Phase 4: Optimization & Submission
 
 ### Goal
 Maximize performance and produce a test set submission.
