@@ -1,0 +1,69 @@
+# Experiment 5 — exp4 + isotropic 800x81 panoramas (4x horizontal detail).
+#
+# Controlled input-resolution test: same pretrained ResNet-18 towers, InfoNCE,
+# optimizer, batch/hard negatives, 64x64 native-resolution map patches, seed,
+# 20-epoch schedule, and stride-32 gallery as exp4. Only the panorama cache and
+# its documented input shape change. The new cache is generated with:
+#
+#   .venv/bin/python scripts/convert_panoramas.py \
+#     --input /path/to/full/resolution/panoramas \
+#     --output /path/to/cache/lunar-x-view/train_extracted/train/panoramas_800x81 \
+#     --max-dim 800 --aniso 1 --resample box --workers 2
+#
+# Run:
+#   .venv/bin/python scripts/train.py --config configs/exp5_resnet18_infonce_800x81.yaml \
+#     data.root=/path/to/cache/lunar-x-view trainer.accelerator=mps
+#
+# Gallery-fidelity ablation (same checkpoint, only the grid changes):
+#   .venv/bin/python scripts/evaluate.py \
+#     --config configs/exp5_resnet18_infonce_800x81.yaml \
+#     --checkpoint checkpoints/exp5-resnet18-infonce-800x81/last.ckpt \
+#     data.root=/path/to/cache/lunar-x-view eval.gallery_stride_px=8
+#
+# 800x81 is an isotropic ~8.7x reduction of 6965x706: 0.45 deg/pixel in both
+# axes. The old 200x81 cache has 1.8 deg/pixel horizontally and 0.45 vertically.
+
+run:
+  name: "exp5-resnet18-infonce-800x81"
+  tags:
+    experiment: "exp5"
+    comparison_baseline: "exp4-resnet18-infonce"
+    backbone: "resnet18"
+    pretraining: "imagenet1k-v1"
+    panorama_cache: "panoramas_800x81"
+    panorama_geometry: "isotropic-0.45deg-per-pixel"
+
+model:
+  backbone: "resnet18"
+  pretrained: true
+  imagenet_norm: true
+  embed_dim: 128
+  bn_neck: true
+  pano:
+    input_hw: [81, 800]  # documentation/VAE shape; ResNet itself is fully convolutional
+
+loss:
+  type: "infonce"
+  symmetric: true
+  temperature: 0.07
+
+data:
+  pano_dirname: "panoramas_800x81"
+  batch_size: 32
+  num_workers: 2
+  hard_negatives: 4
+
+optimizer:
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  scheduler: "cosine"
+
+trainer:
+  max_epochs: 20
+
+eval:
+  run_after_training: true
+  gallery_stride_px: 32  # keep exp4's grid for the controlled input comparison
+
+logging:
+  artifact_every_n_epochs: 2
