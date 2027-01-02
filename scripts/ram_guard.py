@@ -22,6 +22,12 @@ Free RAM is read from the OS:
   - Linux:   /proc/meminfo MemAvailable (kB)
   - macOS:   vm_stat + sysctl (approximation)
 
+Process isolation:
+  - POSIX: child launched with start_new_session=True (leads its own process
+    group, PGID == child PID). Termination signals ONLY that group via
+    os.killpg(proc.pid, ...) — never the parent's group.
+  - Windows: taskkill /F /T /PID <child_pid> kills only the child's tree.
+
 The guard itself is tiny (<50 MB RSS). Exit codes:
   0  = child completed successfully
   2  = launch gate failed (insufficient free RAM at launch)
@@ -98,14 +104,25 @@ def _read_free_ram_macos() -> int:
 # ---------------------------------------------------------------------------
 
 def _terminate_tree(proc: subprocess.Popen) -> None:
-    """Terminate a process and its children."""
+    """Terminate a process and its children, safely on every platform.
+
+    POSIX: the child was launched with start_new_session=True, so it leads its
+    own process group (PGID == child PID). We signal ONLY that group via
+    os.killpg(proc.pid, ...) — never the parent's group. This prevents the
+    guard (and the invoking shell / Orca coordinator) from being killed.
+
+    Windows: taskkill /F /T /PID <child_pid> kills only the tree rooted at the
+    child PID; the parent is untouched.
+    """
     if sys.platform == "win32":
-        # taskkill /T kills the tree; /F forces
+        # taskkill /T kills the tree; /F forces. Targets only the child's tree.
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                        capture_output=True, timeout=10)
     else:
+        # POSIX: child leads its own process group (start_new_session=True at
+        # launch), so PGID == proc.pid. Signal ONLY that group.
         try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            os.killpg(proc.pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
             proc.terminate()
         try:
@@ -169,7 +186,17 @@ def run_guarded(child_argv: list[str], min_launch_bytes: int, min_stop_bytes: in
         return 2
 
     print(f"[ram_guard] launching: {' '.join(child_argv)}", flush=True)
-    proc = subprocess.Popen(child_argv)
+    # POSIX: start_new_session=True makes the child a process-group leader
+    # (PGID == child PID), so _terminate_tree can safely signal ONLY the
+    # child's group via os.killpg(proc.pid, ...) without touching the
+    # parent's group (which would kill ram_guard itself and the invoking
+    # shell / Orca coordinator).
+    # Windows: no creation flags needed; taskkill /F /T /PID targets only
+    # the child's tree.
+    popen_kwargs = {}
+    if sys.platform != "win32":
+        popen_kwargs["start_new_session"] = True
+    proc = subprocess.Popen(child_argv, **popen_kwargs)
 
     # --- Stop guard polling loop ---
     tripped = False

@@ -7,9 +7,13 @@ Covers:
 - Simulated memory pressure: child terminated when free RAM drops
 - Simulated healthy run: child completes, exit code propagated
 - Argument parsing (child command after '--')
+- POSIX process-group isolation: start_new_session=True at launch, killpg
+  targets ONLY the child's PGID (never the parent's group)
+- Windows tree termination via taskkill targets only the child PID
 
 All tests use simulated memory (injected free_ram_fn) and mock/subprocess
-children — no real memory pressure is created.
+children — no real memory pressure is created. OS-level calls (Popen, killpg,
+taskkill) are mocked to verify arguments without side effects.
 
 Run with the project venv:
     .venv/Scripts/python.exe -m unittest tests.test_ram_guard -v
@@ -243,6 +247,197 @@ class TestReadFreeRam(unittest.TestCase):
         self.assertGreater(free, 0)
         # Sanity: should be less than 1 TiB
         self.assertLess(free, 1024 ** 4)
+
+
+class TestPosixProcessGroupIsolation(unittest.TestCase):
+    """Regression tests for POSIX child-process group isolation.
+
+    These exercise the REAL Popen call and _terminate_tree logic with mocked
+    OS-level calls (not mocking the entire function). They verify:
+    - start_new_session=True is passed on POSIX (child leads its own group)
+    - os.killpg targets the child's PGID (== child PID), not the parent's
+    - No code path can signal the parent/coordinator process group
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_ram_guard()
+
+    def test_popen_uses_start_new_session_on_posix(self):
+        """On POSIX, Popen must be called with start_new_session=True."""
+        captured = {}
+
+        class FakeProc:
+            pid = 99999
+            def poll(self): return 0  # exits immediately
+            def wait(self, timeout=None): return 0
+
+        def fake_popen(argv, **kwargs):
+            captured["kwargs"] = kwargs
+            return FakeProc()
+
+        with mock.patch.object(self.mod.sys, "platform", "linux"), \
+             mock.patch.object(self.mod.subprocess, "Popen", side_effect=fake_popen), \
+             mock.patch.object(self.mod.time, "sleep"):
+            self.mod.run_guarded(
+                ["child"], min_launch_bytes=1, min_stop_bytes=1,
+                poll_interval_s=0.01,
+                free_ram_fn=lambda: 10 * GB,
+            )
+
+        self.assertIn("start_new_session", captured["kwargs"])
+        self.assertTrue(captured["kwargs"]["start_new_session"])
+
+    def test_popen_no_start_new_session_on_windows(self):
+        """On Windows, start_new_session must NOT be passed (it's POSIX-only)."""
+        captured = {}
+
+        class FakeProc:
+            pid = 99999
+            def poll(self): return 0
+            def wait(self, timeout=None): return 0
+
+        def fake_popen(argv, **kwargs):
+            captured["kwargs"] = kwargs
+            return FakeProc()
+
+        with mock.patch.object(self.mod.sys, "platform", "win32"), \
+             mock.patch.object(self.mod.subprocess, "Popen", side_effect=fake_popen), \
+             mock.patch.object(self.mod.time, "sleep"):
+            self.mod.run_guarded(
+                ["child"], min_launch_bytes=1, min_stop_bytes=1,
+                poll_interval_s=0.01,
+                free_ram_fn=lambda: 10 * GB,
+            )
+
+        self.assertNotIn("start_new_session", captured["kwargs"])
+
+    def test_terminate_tree_posix_killpg_targets_child_pid_not_parent(self):
+        """On POSIX, _terminate_tree must call os.killpg(proc.pid, ...).
+
+        With start_new_session=True, the child's PGID == its PID. We signal
+        ONLY that group. We must NOT call os.getpgid (which could return the
+        parent's PGID if start_new_session were missing).
+
+        Note: os.killpg and os.getpgid are POSIX-only, so on Windows we use
+        create=True to inject mock attributes for testing the code path.
+        """
+        child_pid = 44444
+        parent_pgid = 11111  # the parent's process group (must NOT be signaled)
+
+        class FakeProc:
+            pid = child_pid
+            def wait(self, timeout=None): return -15
+            def terminate(self): pass
+            def kill(self): pass
+
+        killpg_calls = []
+        getpgid_calls = []
+
+        def fake_killpg(pgid, sig):
+            killpg_calls.append((pgid, sig))
+
+        def fake_getpgid(pid):
+            getpgid_calls.append(pid)
+            return parent_pgid  # simulate what getpgid would return
+
+        with mock.patch.object(self.mod.sys, "platform", "linux"), \
+             mock.patch.object(self.mod.os, "killpg", side_effect=fake_killpg, create=True), \
+             mock.patch.object(self.mod.os, "getpgid", side_effect=fake_getpgid, create=True):
+            self.mod._terminate_tree(FakeProc())
+
+        # killpg must have been called exactly once, targeting the CHILD's PID
+        self.assertEqual(len(killpg_calls), 1)
+        pgid, sig = killpg_calls[0]
+        self.assertEqual(pgid, child_pid,
+                         f"killpg must target child PGID ({child_pid}), got {pgid}")
+        self.assertNotEqual(pgid, parent_pgid,
+                            "killpg must NEVER target the parent's PGID")
+        self.assertEqual(sig, self.mod.signal.SIGTERM)
+
+        # os.getpgid must NOT be called (it could return the parent's PGID)
+        self.assertEqual(len(getpgid_calls), 0,
+                         "os.getpgid must not be called — it could return the parent's PGID")
+
+    def test_terminate_tree_posix_falls_back_to_terminate_on_process_lookup_error(self):
+        """If killpg raises ProcessLookupError, fall back to proc.terminate()."""
+        class FakeProc:
+            pid = 44444
+            def __init__(self):
+                self.terminated = False
+                self.killed = False
+            def wait(self, timeout=None): return -15
+            def terminate(self): self.terminated = True
+            def kill(self): self.killed = True
+
+        proc = FakeProc()
+
+        def fake_killpg(pgid, sig):
+            raise ProcessLookupError("no such process")
+
+        with mock.patch.object(self.mod.sys, "platform", "linux"), \
+             mock.patch.object(self.mod.os, "killpg", side_effect=fake_killpg, create=True):
+            self.mod._terminate_tree(proc)
+
+        self.assertTrue(proc.terminated)
+
+    def test_terminate_tree_windows_uses_taskkill_with_child_pid(self):
+        """On Windows, _terminate_tree must use taskkill /F /T /PID <child_pid>."""
+        child_pid = 55555
+
+        class FakeProc:
+            pid = child_pid
+
+        taskkill_calls = []
+
+        def fake_run(cmd, **kwargs):
+            taskkill_calls.append(cmd)
+            return mock.MagicMock(returncode=0)
+
+        with mock.patch.object(self.mod.sys, "platform", "win32"), \
+             mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+            self.mod._terminate_tree(FakeProc())
+
+        self.assertEqual(len(taskkill_calls), 1)
+        cmd = taskkill_calls[0]
+        self.assertIn("taskkill", cmd)
+        self.assertIn("/F", cmd)
+        self.assertIn("/T", cmd)
+        self.assertIn("/PID", cmd)
+        self.assertIn(str(child_pid), cmd)
+
+    def test_terminate_tree_never_signals_parent_group_posix(self):
+        """Explicit guard: no code path in _terminate_tree may signal the
+        parent's process group on POSIX. We simulate a scenario where the
+        child was NOT launched with start_new_session (PGID == parent PGID)
+        and verify killpg is still called with proc.pid (the child's PID),
+        not os.getpgid(proc.pid) (which would return the parent's PGID).
+        """
+        child_pid = 77777
+        parent_pgid = 22222
+
+        class FakeProc:
+            pid = child_pid
+            def wait(self, timeout=None): return -15
+            def terminate(self): pass
+            def kill(self): pass
+
+        killpg_calls = []
+
+        def fake_killpg(pgid, sig):
+            killpg_calls.append(pgid)
+
+        # Even if os.getpgid would return the parent's PGID, we must not call it
+        with mock.patch.object(self.mod.sys, "platform", "linux"), \
+             mock.patch.object(self.mod.os, "killpg", side_effect=fake_killpg, create=True), \
+             mock.patch.object(self.mod.os, "getpgid", return_value=parent_pgid, create=True) as mock_getpgid:
+            self.mod._terminate_tree(FakeProc())
+
+        # killpg targeted the child PID, not the parent PGID
+        self.assertEqual(killpg_calls, [child_pid])
+        self.assertNotIn(parent_pgid, killpg_calls)
+        # getpgid was never called
+        mock_getpgid.assert_not_called()
 
 
 if __name__ == "__main__":
