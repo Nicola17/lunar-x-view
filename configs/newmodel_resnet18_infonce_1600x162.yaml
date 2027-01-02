@@ -1,0 +1,85 @@
+# PRE-REGISTERED NEXT controlled training ablation — NOT yet authorized to run.
+#
+# Lineage: newmodel-resnet18-infonce-800x81-lr5e4 (best-epoch=11.ckpt, draft
+# PR #10/#16 line) with EXACTLY ONE controlled change: panorama input
+# resolution 800x81 -> 1600x162 (isotropic BOX area-average, aniso=1, via the
+# existing deterministic src/pano_cache.py path; 6965x706 -> 1600x162).
+#
+# Fixed (identical to the newmodel config): ResNet-18 towers, ImageNet
+# pretraining + imagenet_norm, embed_dim 128, BN neck, InfoNCE symmetric
+# tau=0.07, patch 64 px, hard negatives 4 @ [400, 1000] m, batch 32,
+# num_workers 2, lr 5e-4 cosine, weight_decay 1e-4, 30 epochs, seed 42,
+# EMA off (ema_decay 0.0), best-checkpoint selection on val/median_error_m
+# (mode min), stride-32 gallery, val split + seed-123 confirmation protocol.
+#
+# Runtime-only disclosures (pre-registered): batch_size / num_workers may be
+# changed AT RUNTIME ONLY if the Gate-1 GPU memory smoke (see
+# docs/full-resolution-input-feasibility.md) shows batch 32 does not fit;
+# any such change MUST be disclosed in the run record (MLFlow params) and in
+# the results doc. Effective batch size should be preserved via gradient
+# accumulation when batch is reduced.
+#
+# Feasibility evidence and decision gates: docs/full-resolution-input-feasibility.md
+# (bounded CPU smoke at commit <this commit>: strict load OK, 800x81 cache
+# byte/pixel-identical to the verified cache, 1600x162 encode ~60 ms/image
+# CPU batch 1, all finite/deterministic).
+#
+# DO NOT LAUNCH from this config until the coordinator/owner gate opens
+# (item 7 training decisions remain owner-gated).
+
+run:
+  name: "newmodel-resnet18-infonce-1600x162"
+  tags:
+    experiment: "newmodel-backbone"
+    comparison_baseline: "newmodel-resnet18-infonce-800x81-lr5e4"
+    backbone: "resnet18"
+    pretraining: "imagenet1k-v1"
+    panorama_cache: "panoramas_1600x162"
+    panorama_geometry: "isotropic-0.225deg-per-pixel"
+    change_vs_baseline: "pano-resolution-800x81-to-1600x162-only"
+    pre_registered: "true"
+    authorization: "owner-gated-not-yet-authorized"
+
+seed: 42
+
+model:
+  backbone: "resnet18"
+  pretrained: true
+  imagenet_norm: true
+  bn_neck: true
+  embed_dim: 128
+  pano:
+    input_hw: [162, 1600]  # documentation/VAE shape; ResNet itself is fully convolutional
+
+loss:
+  type: "infonce"
+  symmetric: true
+  temperature: 0.07
+
+data:
+  pano_dirname: "panoramas_1600x162"  # THE single controlled change
+  patch_size: 64
+  batch_size: 32
+  num_workers: 2
+  hard_negatives: 4
+  hard_negative_range_m: [400.0, 1000.0]
+
+optimizer:
+  lr: 5.0e-4
+  weight_decay: 1.0e-4
+  scheduler: "cosine"
+
+trainer:
+  accelerator: "auto"
+  max_epochs: 30
+  precision: "32-true"
+  checkpoint_monitor: "val/median_error_m"
+  checkpoint_mode: "min"
+  # ema_decay: 0.0  # EMA off, inherited from default.yaml (fixed)
+
+eval:
+  run_after_training: true
+  gallery_stride_px: 32  # fixed, same as the newmodel baseline
+
+logging:
+  artifact_every_n_epochs: 2
