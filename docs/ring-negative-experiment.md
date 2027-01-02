@@ -1,9 +1,29 @@
 # Ring Negative Mining Experiment
 
 **Date:** 2027-01-02
-**Branch:** `ring-negative-mining` (from `origin/main`)
+**Branch:** `ring-negative-eval-aligned` (stacked on `ring-negative-mining`, draft PR #12)
 **Status:** Prepared, awaiting coordinator execution signal
 **Priority:** Secondary one-variable ablation (DINOv3 exp6 is primary)
+**Revision 4 (2027-01-02):** documentation-only corrections after the
+read-only execution preflight (full report in
+`docs/ring-negative-execution-preflight.md`): §7.3 and the config header now
+reference the COMPLETED baseline seed-123 confirmation (Part A,
+`docs/newmodel-ema-confirmation-results.md`) instead of the stale "NOT yet
+run" claim — ring confirmation is still required and is gated on
+known-reference re-extraction/reproduction under this workspace;
+baseline training-commit references corrected from `f78f9f5` (the later
+results-document commit) to `6ef3449f0efd9e537347682c3e2727f0ec2525cb` (the
+actual training commit per the run's MLFlow source tag); §7.2 soft-median
+target aligned to the exact 30% arithmetic (1488.24 m from 2126.056 m). No
+success criterion, metric definition, model/data parameter, or config value
+was changed.
+**Revision 3 (2027-01-02):** aligned evaluation scaffolding with the EXECUTED
+ResNet baseline (draft PR #11, run `d066103badfd44ef9d4b729b7d25c4fb`,
+best-epoch=11) — cherry-picked the EMA and configurable-device/BEST-checkpoint
+evaluation commits so the ring ablation is a true one-variable comparison
+(§2, §8); set `data.num_workers=0` in the config to match the baseline's
+RAM-safety runtime override (§2, §8); documented the baseline anchor and the
+pending seed-123 confirmation (§7.3).
 **Revision 2 (2027-01-02):** corrected the patch-overlap geometry for diagonal
 offsets (§3 — the previous axis-aligned table overstated safety and claimed a
 160 m floor guaranteed center-outside, which is false), corrected the resource
@@ -34,14 +54,26 @@ mining) is the binding constraint.
 
 ## 2. Baseline vs Ablation (One-Variable)
 
-| Parameter | Baseline (planned new-model) | Ring Ablation |
+The baseline is the **executed** newmodel-backbone run (draft PR #11, branch
+`Nicola17/newmodel-backbone`, trained @ `6ef3449f0efd9e537347682c3e2727f0ec2525cb`
+— the run's MLFlow `mlflow.source.git.commit` tag; `f78f9f5` is the later
+results-document commit):
+
+| item | value |
+|---|---|
+| MLFlow training run | `d066103badfd44ef9d4b729b7d25c4fb` (`newmodel-resnet18-infonce-800x81-lr5e4`), FINISHED |
+| Best checkpoint | `best-epoch=11.ckpt` (min `val/median_error_m` = 781.28 m, global_step 3456) |
+| Config | `configs/newmodel_resnet18_infonce_800x81_lr5e4.yaml` + override `data.num_workers=0` |
+| Evaluation | BEST-checkpoint gallery eval (stride-32 auto + stride-8 manual `--device auto`) |
+
+| Parameter | Baseline (executed newmodel-backbone) | Ring Ablation |
 |---|---|---|
 | Backbone | ResNet-18 pretrained | Same |
 | Loss | Symmetric InfoNCE, τ=0.07 | Same |
 | Panorama input | 800×81 (`panoramas_800x81`) | Same |
 | Patch size | 64 px (320 m at 5 m/px) | Same |
 | Batch size | 32 | Same |
-| num_workers | 2 | Same |
+| num_workers | **0** (RAM-safety runtime override, NOT a model hyperparameter) | **0** (MUST match baseline) |
 | embed_dim | 128 | Same |
 | BN neck | Yes | Same |
 | Optimizer | AdamW, lr 5e-4, wd 1e-4 | Same |
@@ -49,11 +81,18 @@ mining) is the binding constraint.
 | Seed | 42 | Same |
 | Precision | 32-true | Same |
 | Checkpoint monitor | `val/median_error_m` (min) | Same |
+| EMA | disabled (`ema_decay=0.0`) | disabled (`ema_decay=0.0`) — optional variant below |
+| Post-training eval | BEST checkpoint on trainer device | Same (cherry-picked from PR #11) |
+| Eval device flag | `--device auto\|cpu\|cuda\|mps` | Same (cherry-picked from PR #11) |
 | **Negative mining** | **uniform [400, 1000] m** | **ring [[227,320],[320,640],[640,1000]] m** |
 | **min_negative_distance_m** | **0 (range min = 400)** | **227 (⌈160·√2⌉; center-outside guarantee, residual overlap disclosed in §3)** |
 
-The ONLY difference is the negative mining strategy and ranges. Everything else
-is identical, making this a clean one-variable ablation.
+The ONLY model-level difference is the negative mining strategy and ranges.
+`data.num_workers=0` is a **runtime/RAM-safety override** (not a model
+hyperparameter) that MUST match the executed baseline for a controlled
+comparison — the baseline was run with `data.num_workers=0` because free RAM
+was tight (~3-5 GB of 16 GB). Everything else is identical, making this a
+clean one-variable ablation.
 
 ---
 
@@ -197,10 +236,17 @@ adapts. The `min_negative_distance_m` floor is explicit and configurable.
 |---|---|
 | `src/pair_dataset.py` | Added `negative_mining_strategy` ("uniform"\|"ring"), `ring_ranges_m`, `min_negative_distance_m` params; ring sampling with round-robin distribution; docstring now states the exact radial-floor guarantees |
 | `src/lit_data.py` | Pass-through of new config keys to dataset |
-| `configs/default.yaml` | Documented new config keys with corrected geometry comments |
-| `configs/ringneg_resnet18_infonce_800x81.yaml` | One-variable ablation config (floor 227 m, rings [[227,320],[320,640],[640,1000]]) |
+| `configs/default.yaml` | Documented new config keys with corrected geometry comments; also has `trainer.ema_decay` from the PR #11 cherry-pick |
+| `configs/ringneg_resnet18_infonce_800x81.yaml` | One-variable ablation config (floor 227 m, rings [[227,320],[320,640],[640,1000]], `num_workers=0`, `ema_decay=0.0`) |
+| `src/ema.py` | **Cherry-picked from PR #11:** `ModelEMA` + `EMACallback` (optional weight EMA, disabled by default) |
+| `src/evaluate.py` | **Cherry-picked from PR #11:** `resolve_device()` + `load_model_from_checkpoint()` helpers |
+| `scripts/train.py` | **Cherry-picked from PR #11:** EMA callback wiring + BEST-checkpoint post-training eval on trainer device |
+| `scripts/evaluate.py` | **Cherry-picked from PR #11:** `--device auto\|cpu\|cuda\|mps` and `--ema` flags |
 | `tests/test_ring_negative_mining.py` | 21 deterministic sampling tests |
 | `tests/test_ring_geometry.py` | 11 exact diagonal/worst-case geometry tests (§3) |
+| `tests/test_ringneg_config.py` | **New:** config spec regression test (pins num_workers=0, ema_decay=0.0, ring keys, default.yaml coexistence) |
+| `tests/test_ema.py` | **Cherry-picked from PR #11:** EMA unit + Lightning integration tests |
+| `tests/test_evaluate_device.py` | **Cherry-picked from PR #11:** resolve_device + load_model_from_checkpoint + parser tests |
 | `docs/ring-negative-experiment.md` | This document |
 
 ### 4.2 Config keys
@@ -249,8 +295,10 @@ data:
 | **Config geometry lock** | 2 | Shipped config floor ≥ 160·√2 (and < 320·√2 — zero overlap explicitly not claimed); all ring minimums ≥ floor |
 | **Sampler guarantee** | 2 | 500 sampled negatives with the shipped config: no center strictly inside the 320 m patch; near-diagonal bearings are exercised |
 
-**Full CPU suite: 44/44 tests pass** (32 ring-negative + 5 coordinate units +
+**Full CPU suite: 80/80 tests pass** (32 ring-negative [21 mining + 11 geometry]
++ 11 ringneg config spec + 12 EMA + 13 evaluate-device + 5 coordinate units +
 7 ResNet encoder). **py_compile**: all modified files compile cleanly.
+Free RAM during test run: ~4.8 GB (above the 2.5 GB stop threshold).
 
 ---
 
@@ -264,14 +312,16 @@ are listed separately:
 |---|---|---|
 | exp4 training, 20 epochs | 9 min 55 s (00:55:22-01:05:17) | queue.log |
 | exp5 training, 20 epochs (800×81, batch 32, workers 2) | 16 min 12 s (01:05:17-01:21:29) | queue.log; **includes** exp5's automatic post-training eval (`run_after_training: true`), so pure training is ≤ 48.6 s/epoch |
+| **Executed baseline training, 30 epochs** (newmodel-backbone, num_workers=0) | **27.3 min** (01:51:53-02:19:09) | PR #11 results doc; **includes** automatic BEST-checkpoint stride-32 eval |
 | stride-8 gallery eval (93 120 positions), CPU | 2 min 57 s (exp4), 4 min 03 s (exp5) | queue.log 01:21:29-01:24:26, 01:24:26-01:28:29 |
-| **This experiment: training, 30 epochs** | **≈ 23-25 min** | ≤ 48.6 s/epoch × 30; ring sampling adds one RNG call per negative with the same patch-extraction count as exp5 (hard_negatives=4 in both) |
-| Automatic post-training stride-32 eval (5 856 positions) | ≈ 1 min (est.) | runs at end of `train.py` (`eval.run_after_training: true`); on this branch it evaluates **final** weights |
-| Manual stride-8 eval of best checkpoint | ≈ 3-4 min (CPU) | measured stride-8 evals above; this branch's `scripts/evaluate.py` has no `--device` flag (added in draft PR #11, unmerged), so evals run on CPU |
-| **Total per run (train + auto eval + one stride-8 eval)** | **≈ 27-30 min; plan 25-35 min** | consistent with draft PR #11's ~25-35 min estimate for 30 epochs on this RTX 4070 |
-| GPU memory | same as exp5 | identical architecture, batch size, input sizes (ResNet-18 ×2 = 22.5 M params, fp32) |
-| System RAM | tight (~4 GB free of 16 GB at PR #11 time) | check free RAM before launch; fallback override `data.num_workers=0` if worker processes push RAM over |
-| Storage | same as exp5 | same checkpoint size; outputs land in this workspace's gitignored `checkpoints/` and `mlruns/` |
+| stride-8 gallery eval (93 120 positions), GPU `--device auto` | ~15-30 s | PR #11 results doc (RTX 4070) |
+| **This experiment: training, 30 epochs** | **≈ 23-27 min** | matches the executed baseline's 27.3 min (same architecture, same num_workers=0, same 30-epoch schedule); ring sampling adds one RNG call per negative with the same patch-extraction count (hard_negatives=4 in both) |
+| Automatic post-training stride-32 eval (5 856 positions) | ≈ 1 min (est.) | runs at end of `train.py` (`eval.run_after_training: true`); now evaluates the **BEST checkpoint** on the trainer device (cherry-picked from PR #11), matching the executed baseline |
+| Manual stride-8 eval of best checkpoint | ≈ 15-30 s (GPU `--device auto`) or ≈ 3-4 min (CPU) | `scripts/evaluate.py --device auto` (cherry-picked from PR #11); CPU fallback if no GPU |
+| **Total per run (train + auto eval + one stride-8 eval)** | **≈ 25-30 min; plan 25-35 min** | consistent with the executed baseline's 27.3 min total |
+| GPU memory | same as executed baseline | identical architecture, batch size, input sizes (ResNet-18 ×2 = 22.5 M params, fp32); baseline peaked at 2 832 MiB of 12 282 MiB |
+| System RAM | tight (~3-5 GB free of 16 GB) | `data.num_workers=0` is set in the config (matching the executed baseline's RAM-safety override); check free RAM before launch, stop if below 2.5 GB |
+| Storage | same as executed baseline | same checkpoint size; outputs land in this workspace's gitignored `checkpoints/` and `mlruns/` |
 | LLM/API cost | **Zero** | No LLM calls, no paid APIs |
 
 The previous revision's "~2-4 hours" estimate was wrong: it misread exp5 as
@@ -291,31 +341,74 @@ recall is necessary but not sufficient — the official metric is gallery
 localization penalty.
 
 Checkpoint selection: `trainer.checkpoint_monitor = "val/median_error_m"`
-(already configured). Final model comparison uses BEST-checkpoint gallery
-evaluation at both stride-32 and stride-8.
+(already configured). The post-training gallery eval in `scripts/train.py`
+now automatically loads the BEST checkpoint on the trainer device
+(cherry-picked from PR #11), matching the executed baseline. Final model
+comparison uses BEST-checkpoint gallery evaluation at both stride-32 and
+stride-8 with `--device auto`.
 
 ### 7.2 Success criteria
 
-| Metric | Baseline (400-1000m) | Ring mining target | Verdict |
+Baseline values below are from the **executed** newmodel-backbone run
+(`d066103badfd44ef9d4b729b7d25c4fb`, best-epoch=11):
+
+| Metric | Baseline (executed, 400-1000m) | Ring mining target | Verdict |
 |---|---|---|---|
-| `loc/soft_frac_within_100m` (stride-32) | ~0.004 (exp5) | **>2× improvement** (>0.008) | Success |
-| `loc/soft_median_error_m` (stride-32) | ~2000 m (exp5) | **>30% reduction** (<1400 m) | Success |
-| Official mean penalty (stride-32) | ~0.9996 (exp5) | **<0.995** (substantial, not marginal) | Success |
-| Official mean penalty (stride-8) | ~0.9955 (exp4) | **<0.98** | Strong success |
+| `loc/soft_frac_within_100m` (stride-32) | 0.0031 | **>2× improvement** (>0.0062) | Success |
+| `loc/top1_frac_within_100m` (stride-32) | 0.0214 | **>2× improvement** (>0.0428) | Success |
+| `loc/soft_median_error_m` (stride-32) | 2126.056 m | **>30% reduction** (<1488.24 m = 0.7 × 2126.056) | Success |
+| `loc/top1_median_error_m` (stride-32) | 2342.7 m | **>30% reduction** (<1640 m) | Success |
+| Official mean penalty (stride-32, soft) | 0.99950 | **<0.995** (substantial, not marginal) | Success |
+| Official mean penalty (stride-8, soft) | 0.99974 | **<0.995** | Strong success |
+| Official mean penalty (stride-8, top-1) | 0.98882 | **<0.98** | Strong success |
 
 **Stop criterion:** If ring mining produces only marginal pair-recall gains
-without substantial gallery improvement (same pattern as exp5), the negative
-mining hypothesis is falsified and the backbone/representation is confirmed as
-the binding constraint. In that case, pivot fully to DINOv3 + geometry-aware
+without substantial gallery improvement (same pattern as the executed
+baseline's late-training instability), the negative mining hypothesis is
+falsified and the backbone/representation is confirmed as the binding
+constraint. In that case, pivot fully to DINOv3 + geometry-aware
 representations.
 
 ### 7.3 Comparison protocol
 
-1. Train ring-negative model (30 epochs, same protocol as planned baseline)
-2. Train baseline model with identical config except `negative_mining_strategy="uniform"` and `hard_negative_range_m=[400,1000]`
-3. Evaluate BOTH at stride-32 and stride-8 gallery strides on BEST checkpoint
+**Baseline anchor (already executed):** the newmodel-backbone baseline
+(MLFlow run `d066103badfd44ef9d4b729b7d25c4fb`, best checkpoint
+`best-epoch=11.ckpt`, val/median_error_m = 781.28 m) was trained on branch
+`Nicola17/newmodel-backbone` @ `6ef3449f0efd9e537347682c3e2727f0ec2525cb`
+(the run's MLFlow `mlflow.source.git.commit` tag) with `data.num_workers=0`.
+Its results are in `docs/newmodel-backbone-results.md` on that branch
+(results-document commit `f78f9f5`). The ring
+ablation compares directly against this executed run — no need to re-train
+the baseline unless a same-worktree reproduction is desired (command in §8).
+
+1. Train ring-negative model (30 epochs, same protocol as the executed baseline, `num_workers=0`)
+2. (Optional) Reproduce baseline from this branch with identical config except `negative_mining_strategy="uniform"` and `hard_negative_range_m=[400,1000]` — should match run `d066103badfd44ef9d4b729b7d25c4fb`
+3. Evaluate BOTH at stride-32 and stride-8 gallery strides on BEST checkpoint with `--device auto`
 4. Compare on val split (seed 42) and confirmation split (seed 123)
 5. Decision metric: official mean penalty on gallery localization
+
+**Baseline seed-123 confirmation EXISTS (completed Part A) — ring confirmation
+still required:** the executed baseline's seed-123 confirmation split has
+been run and documented in `docs/newmodel-ema-confirmation-results.md`
+(Part A), with frozen-embedding artifacts
+`alternative-approaches/cache/newmodel_frozen_{val,confirmation}.npz`
+(seed-123 confirmation: 1187 queries, 0 overlap with the val split) and fixed
+read-out references in
+`alternative-approaches/cache/pr10/readout_baselines_newmodel.json`
+(key `newmodel_conf`; val-split reference in key `newmodel_val`). These serve
+as the comparison reference for the ring ablation. **The ring model's own
+seed-123 confirmation has NOT been run** and is required before any strong
+claims are made. Before the existing baseline confirmation is reused as the
+reference, the known-reference safeguard must pass: re-extract the baseline
+`best-epoch=11.ckpt` under THIS ring workspace's code and require the
+resulting npz files to match `newmodel_frozen_{val,confirmation}.npz` and the
+read-outs to reproduce `readout_baselines_newmodel.json` (guarded command
+sequence in `docs/ring-negative-execution-preflight.md`). The
+confirmation-split tooling is the PR #10 frozen-embedding read-out analysis
+materialized in this workspace's gitignored `cache/pr10/` (sourced from
+branch `Nicola17/alternative-approaches`); never retrain with seed=123 —
+confirmation evaluates the existing BEST checkpoint via frozen-embedding
+extraction.
 
 ---
 
@@ -329,45 +422,59 @@ read-only. **Do not run from the live checkout.**
 
 The data root needs **no override**: `resolve_data_root()` auto-resolves
 read-only to `C:\Users\nicol\lunar-x-view` from this workspace (verified:
-`train_extracted/train`, 10 808 `panoramas_800x81` panoramas). The previous
-revision's `.venv/bin/python` and `data.root=/path/to/cache/lunar-x-view`
-placeholders are replaced below.
+`train_extracted/train`, 10 808 `panoramas_800x81` panoramas).
+
+**`data.num_workers=0` is set in the config** (matching the executed
+baseline's RAM-safety runtime override). Do NOT override it to 2 — that would
+introduce a second variable into the ablation.
 
 ```sh
 cd /c/Users/nicol/orca/workspaces/solution/openevolve-integration
-git checkout ring-negative-mining
+git checkout ring-negative-eval-aligned
 PY=C:/Users/nicol/lunar-x-view/solution/.venv/Scripts/python.exe
 
 # 1) TRAIN ring ablation (DO NOT launch yet — pending coordinator signal)
-#    trainer.accelerator defaults to "auto" -> CUDA on this RTX 4070 machine
+#    num_workers=0 is in the config (matches executed baseline).
+#    trainer.accelerator defaults to "auto" -> CUDA on this RTX 4070 machine.
+#    Post-training eval now loads the BEST checkpoint on the trainer device
+#    (cherry-picked from PR #11), matching the executed baseline's behavior.
 "$PY" scripts/train.py --config configs/ringneg_resnet18_infonce_800x81.yaml
 #    -> checkpoints/ringneg-resnet18-infonce-800x81/{best-epoch=NN,last}.ckpt
-#    -> automatic post-training gallery eval of FINAL weights at stride 32
-#       (this branch's train.py evaluates final weights; best-checkpoint
-#       selection happens via trainer.checkpoint_monitor=val/median_error_m)
+#    -> automatic post-training gallery eval of BEST checkpoint at stride 32
+#       on the trainer device (same as executed baseline run d066103badfd44ef9d4b729b7d25c4fb)
 
-# 2) Baseline for comparison — same config, uniform 400-1000 m negatives
+# 2) (Optional) Reproduce baseline from this branch — same code path, same
+#    num_workers=0, uniform 400-1000 m negatives. Should match the executed
+#    baseline run d066103badfd44ef9d4b729b7d25c4fb (best-epoch=11).
 "$PY" scripts/train.py --config configs/ringneg_resnet18_infonce_800x81.yaml \
-  run.name="baseline-resnet18-infonce-800x81" \
+  run.name="baseline-resnet18-infonce-800x81-lr5e4" \
   data.negative_mining_strategy="uniform" \
   data.hard_negative_range_m='[400.0,1000.0]' \
   data.min_negative_distance_m=0.0
 
-# 3) Gallery eval of BEST checkpoint, stride-32 (160 m grid, matches exp5)
+# 3) Gallery eval of BEST checkpoint, stride-32 (160 m grid, matches baseline)
+#    --device auto picks CUDA when available (≈ 15-30 s vs ≈ 1 min on CPU)
 "$PY" scripts/evaluate.py \
   --config configs/ringneg_resnet18_infonce_800x81.yaml \
-  --checkpoint checkpoints/ringneg-resnet18-infonce-800x81/best-epoch=NN.ckpt
+  --checkpoint checkpoints/ringneg-resnet18-infonce-800x81/best-epoch=NN.ckpt \
+  --device auto
 
 # 4) Gallery eval of BEST checkpoint, stride-8 (40 m grid, finer localization)
 "$PY" scripts/evaluate.py \
   --config configs/ringneg_resnet18_infonce_800x81.yaml \
   --checkpoint checkpoints/ringneg-resnet18-infonce-800x81/best-epoch=NN.ckpt \
-  eval.gallery_stride_px=8
-```
+  --device auto eval.gallery_stride_px=8
 
-Note: this branch's `scripts/evaluate.py` has no `--device` flag (that was
-added in draft PR #11, not merged here), so standalone evals run on CPU
-(≈ 3-4 min for stride-8 per §6).
+# 5) (Optional) EMA variant — disabled by default to keep the ring vs non-EMA
+#    baseline comparison controlled. Enable per-run with trainer.ema_decay=0.999:
+"$PY" scripts/train.py --config configs/ringneg_resnet18_infonce_800x81.yaml \
+  run.name="ringneg-resnet18-infonce-800x81-ema" trainer.ema_decay=0.999
+#    Then evaluate the EMA shadow weights with --ema:
+"$PY" scripts/evaluate.py \
+  --config configs/ringneg_resnet18_infonce_800x81.yaml \
+  --checkpoint checkpoints/ringneg-resnet18-infonce-800x81-ema/best-epoch=NN.ckpt \
+  --device auto --ema
+```
 
 ### 8.3 Aggressive rings ablation (optional negative control — expected to fail)
 
