@@ -4,6 +4,19 @@
 **Branch:** `ring-negative-eval-aligned` (stacked on `ring-negative-mining`, draft PR #12)
 **Status:** Prepared, awaiting coordinator execution signal
 **Priority:** Secondary one-variable ablation (DINOv3 exp6 is primary)
+**Revision 4 (2027-01-02):** documentation-only corrections after the
+read-only execution preflight (full report in
+`docs/ring-negative-execution-preflight.md`): §7.3 and the config header now
+reference the COMPLETED baseline seed-123 confirmation (Part A,
+`docs/newmodel-ema-confirmation-results.md`) instead of the stale "NOT yet
+run" claim — ring confirmation is still required and is gated on
+known-reference re-extraction/reproduction under this workspace;
+baseline training-commit references corrected from `f78f9f5` (the later
+results-document commit) to `6ef3449f0efd9e537347682c3e2727f0ec2525cb` (the
+actual training commit per the run's MLFlow source tag); §7.2 soft-median
+target aligned to the exact 30% arithmetic (1488.24 m from 2126.056 m). No
+success criterion, metric definition, model/data parameter, or config value
+was changed.
 **Revision 3 (2027-01-02):** aligned evaluation scaffolding with the EXECUTED
 ResNet baseline (draft PR #11, run `d066103badfd44ef9d4b729b7d25c4fb`,
 best-epoch=11) — cherry-picked the EMA and configurable-device/BEST-checkpoint
