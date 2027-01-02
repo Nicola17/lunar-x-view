@@ -1,6 +1,6 @@
 # 1600x162 Controlled Ablation — Execution Preparation
 
-**Status: NOT READY** — pending focused independent acceptance review, owner slot/RAM authorization, full cache build, and actual Gate-1 GPU smoke. Protocol corrections from the independent re-review (2027-01-02) have been applied; acceptance review has NOT yet been performed.
+**Status: NOT READY** — pending focused independent acceptance review, owner slot/RAM authorization, full cache build, and actual Gate-1 GPU smoke. Protocol corrections from the independent re-review (2027-01-02) and the focused independent acceptance review (2027-01-02) have been applied; a further focused independent acceptance review has NOT yet been performed on these latest corrections.
 
 **Branch:** `newmodel-1600x162-fixes` (derived from `Nicola17/newmodel-backbone` @ `72f284d`)
 **Date:** 2027-01-02
@@ -62,6 +62,20 @@ the execution doc, all addressed below:
 | D | MEDIUM | Cache-build `--workers 8` has no enforceable 3 GiB stop guard | **CORRECTED** — new `scripts/ram_guard.py` is an enforceable wrapper (>=6 GiB launch gate, <3 GiB child-termination). All full-run and cache-build commands in §6 now route through it. Cache build uses `--workers 1`. Tests in `tests/test_ram_guard.py`. |
 | E | LOW | Doc §8 test arithmetic breakdown incorrect (total 122 correct) | **CORRECTED** — §8 now uses actual unittest verbose counts; breakdown is internally consistent. |
 
+### 2.3 Acceptance-review findings (from `acceptance-review-1600x162-pr18.md`) — safety corrections applied in this update
+
+Reference: focused independent acceptance review at
+`C:/Users/nicol/.vibe/logs/session/unified/01a2d4d6-2c20-717d-93ce-4474ddea875f/scratchpad/acceptance-review-1600x162-pr18.md`
+
+The acceptance reviewer **verified all previous A-E corrections, all seven
+original findings, 204 tests, preflight, materialization, and hygiene as
+PASS**. Two safety issues remained, both addressed below:
+
+| # | Severity | Finding | Resolution in this update |
+|---|---|---|---|
+| 1 | HIGH | Gate-1 smoke measures pano-tower-only VRAM; patch tower + hard negatives + InfoNCE + AdamW states not measured; doc does not disclose the limitation | **CORRECTED** — `scripts/gpu_memory_smoke_1600x162.py` now executes a representative FULL training step: synthetic batch with actual keys/shapes (pano (B,1,162,1600), patch (B,1,64,64), neg_patches (B,4,1,64,64)), both towers via the real `training_step`, hard-negative encoding, symmetric InfoNCE tau=0.07, real AdamW from `configure_optimizers` including `optimizer.step()`. Fallback batch-16/accum-2 executes TWO micro-batch passes with loss scaled 1/2 and optimizer.step after the second. Peak measured across the complete step; 10 GB threshold applies to that measurement. Script output states exact covered operations and actual micro-batch/optimizer-step counts. 53 CPU/mock tests including CPU equivalence against real operations. |
+| 2 | HIGH | RAM-guard POSIX `_terminate_tree` calls `os.killpg(os.getpgid(proc.pid), ...)` without `start_new_session=True` — child inherits parent's process group, so killpg would signal the ENTIRE parent group (including ram_guard, invoking shell, Orca coordinator) | **CORRECTED** — `scripts/ram_guard.py` now launches the child with `start_new_session=True` on POSIX (child leads its own process group, PGID == child PID). `_terminate_tree` signals ONLY that group via `os.killpg(proc.pid, ...)` — `os.getpgid` is never called. Windows `taskkill /F /T /PID` path unchanged (already safe). 6 new regression tests exercise the real Popen/_terminate_tree logic with mocked OS calls: assert start_new_session=True on POSIX, killpg targets child PGID not parent, getpgid never called, no path can target the coordinator/Orca process group. |
+
 ---
 
 ## 3. Changes Made on This Branch
@@ -117,7 +131,7 @@ preserves effective batch 32.
   behavior, `load_model_from_checkpoint` online-vs-EMA, and the controlled
   config's eval protocol (EMA off, stride 32, monitor `val/median_error_m`)
 
-### 3.6 Enforceable RAM Guard (`scripts/ram_guard.py` + `tests/test_ram_guard.py`) — NEW
+### 3.6 Enforceable RAM Guard (`scripts/ram_guard.py` + `tests/test_ram_guard.py`) — UPDATED
 
 - **`scripts/ram_guard.py`**: wrapper that enforces a free-RAM gate around any
   child command:
@@ -125,27 +139,54 @@ preserves effective batch 32.
   - **Stop guard**: polls free RAM while the child runs; terminates the child
     (and its process tree) if free RAM drops below 3 GiB
   - Cross-platform free-RAM reading (Windows CIM, Linux /proc/meminfo, macOS vm_stat)
+  - **Process isolation (POSIX)**: child launched with `start_new_session=True`
+    so it leads its own process group (PGID == child PID). Termination signals
+    ONLY that group via `os.killpg(proc.pid, ...)` — never the parent's group.
+    This prevents the guard, the invoking shell, and the Orca coordinator from
+    being killed. (Acceptance-review Finding 2 fix.)
+  - **Process isolation (Windows)**: `taskkill /F /T /PID <child_pid>` kills
+    only the tree rooted at the child PID; the parent is untouched.
   - Exit codes: 0=child OK, 2=launch blocked, 3=stop guard tripped, else child's code
-- **`tests/test_ram_guard.py`**: 21 tests with simulated memory pressure and
+- **`tests/test_ram_guard.py`**: 27 tests with simulated memory pressure and
   mock child processes — launch gate blocking, stop guard termination, boundary
-  behavior, threshold validation, argument parsing. No real memory pressure.
+  behavior, threshold validation, argument parsing, PLUS POSIX process-group
+  isolation regression tests (start_new_session=True verified, killpg targets
+  child PGID not parent, getpgid never called, Windows taskkill targets child
+  PID only). No real memory pressure, no real kills.
 
-### 3.7 Executable Gate-1 GPU Memory Smoke (`scripts/gpu_memory_smoke_1600x162.py` + `tests/test_gpu_memory_smoke.py`) — NEW
+### 3.7 Executable Gate-1 GPU Memory Smoke (`scripts/gpu_memory_smoke_1600x162.py` + `tests/test_gpu_memory_smoke.py`) — UPDATED
 
-- **`scripts/gpu_memory_smoke_1600x162.py`**: real, invokable Gate-1 script:
+- **`scripts/gpu_memory_smoke_1600x162.py`**: real, invokable Gate-1 script
+  that executes a **representative full training step** (not pano-only):
   - Builds the controlled model from `configs/newmodel_resnet18_infonce_1600x162.yaml`
-  - Runs fp32 forward+backward at the target batch size on random `(B, 1, 162, 1600)` input
-  - Measures peak VRAM via `torch.cuda.max_memory_allocated()`
+  - Builds a synthetic batch with the **actual training keys/shapes**:
+    `pano` (B,1,162,1600), `patch` (B,1,64,64), `neg_patches` (B,4,1,64,64), `xy` (B,2)
+  - Executes the **real `training_step` path**: both towers (`encode_pano` +
+    `encode_patch`), hard-negative encoding (`_encode_negs`, 4 negs/sample),
+    symmetric InfoNCE loss (tau=0.07), backward
+  - Uses the **real AdamW optimizer** from `configure_optimizers` (lr=5e-4,
+    weight_decay=1e-4), including `optimizer.step()` so optimizer state
+    allocation (exp_avg, exp_avg_sq) is included in peak VRAM
+  - **Batch 32 / accum 1**: ONE full step (one micro-batch, one optimizer.step)
+  - **Fallback batch 16 / accum 2**: TWO micro-batch forward/backward passes,
+    each loss scaled by 1/2, `optimizer.step()` after the second — matching
+    real Lightning gradient accumulation semantics. Peak measured across both.
+    Output states exactly how many micro-batches and optimizer steps ran.
+  - Measures peak VRAM via `torch.cuda.max_memory_allocated()` across the
+    **complete representative step** (both towers + hard negatives + InfoNCE +
+    AdamW states), NOT pano-only
   - Aborts (exit 3) if peak VRAM > 10 GB threshold
   - Validates effective batch = 32 (rejects configs that don't preserve it)
-  - Documents the batch-16 + accumulate-2 fallback (effective batch 32 preserved)
   - Includes free-RAM launch pre-check (>= 6 GiB) unless already under `ram_guard.py`
   - `--validate-args` mode for CPU-only CI testing (no GPU required)
-- **`tests/test_gpu_memory_smoke.py`**: 33 CPU/mock tests covering argument
+- **`tests/test_gpu_memory_smoke.py`**: 53 CPU/mock tests covering argument
   validation, VRAM threshold behavior (pass/abort at boundary), fallback
-  semantics, effective-batch preservation, exit code mapping, and
-  `--validate-args` mode. The GPU smoke itself is NOT executed during
-  CPU-only preparation.
+  semantics, effective-batch preservation, exit code mapping, `--validate-args`
+  mode, synthetic batch shapes/keys, CPU equivalence (training_step runs on
+  synthetic batch, both towers receive gradients, AdamW from
+  configure_optimizers, loss scaling by 1/accum), and accumulation semantics
+  (micro-batch counts, optimizer.step timing). The GPU smoke itself is NOT
+  executed during CPU-only preparation.
 
 ### 3.8 PR #10 Confirmation Tooling Materialization (`scripts/materialize_pr10_tooling.py` + `scripts/readout_baselines.py`) — NEW
 
@@ -243,12 +284,32 @@ All commands assume:
 python scripts/preflight_1600x162.py --check
 ```
 
-### Gate 1 — GPU memory smoke (batch-32 fp32 forward+backward at 1600x162)
+### Gate 1 — GPU memory smoke (representative FULL training step at 1600x162)
 
 Executable script: `scripts/gpu_memory_smoke_1600x162.py`. Builds the controlled
-model, runs fp32 forward+backward on random `(32, 1, 162, 1600)` input, measures
-peak VRAM, aborts above 10 GB. **NOT yet executed** — requires owner authorization
-and an idle GPU.
+model and executes a **representative full training step** matching the real
+training memory profile:
+
+- **Synthetic batch** with actual training keys/shapes: `pano` (B,1,162,1600),
+  `patch` (B,1,64,64), `neg_patches` (B,4,1,64,64)
+- **Both towers**: `encode_pano` + `encode_patch` (via the real `training_step`)
+- **Hard-negative encoding**: `_encode_negs` (4 hard negatives per sample)
+- **Symmetric InfoNCE** loss, tau=0.07 (config `loss.type=infonce`, `symmetric=true`)
+- **Real AdamW** from `configure_optimizers` (lr=5e-4, weight_decay=1e-4),
+  including `optimizer.step()` so optimizer state allocation is in peak VRAM
+- **Backward** through the complete graph
+
+Peak VRAM is measured across the **complete representative step** and the 10 GB
+abort threshold applies to that measurement. This **supersedes** the previous
+pano-only limitation (acceptance-review Finding 1).
+
+**Batch 32 / accum 1**: ONE full step (one micro-batch forward+backward, one
+optimizer.step). **Fallback batch 16 / accum 2**: TWO micro-batch forward/backward
+passes, each loss scaled by 1/2, optimizer.step after the second — matching real
+gradient accumulation. Output states exactly how many micro-batches and optimizer
+steps actually ran. Effective batch 32 is preserved in both configurations.
+
+**NOT yet executed** — requires owner authorization and an idle GPU.
 
 ```
 rem Launch under the enforceable RAM guard (>=6 GiB launch, <3 GiB stop):
@@ -259,7 +320,8 @@ python scripts/ram_guard.py -- \
 ```
 
 **Fallback** (if batch 32 exceeds the 10 GB VRAM threshold) — preserves effective
-batch 32 via gradient accumulation:
+batch 32 via gradient accumulation (TWO micro-batch passes, loss scaled 1/2 each,
+optimizer.step after the second):
 ```
 python scripts/ram_guard.py -- \
     python scripts/gpu_memory_smoke_1600x162.py \
@@ -390,13 +452,22 @@ retrain, does **not** change the split, and does **not** produce a new model.
 | GPU | RTX 4070 12 GB | — | 1600x162 batch-32 estimated 3-4 GB (fits with headroom) |
 | Dataloader workers | `data.num_workers=0` | Required in every full-run command (§6) | Prevents worker-process RAM pressure |
 | Cache-build workers | `--workers 1` | Required in cache-build command (§6) | Prevents parallel-process RAM pressure |
+| Process isolation (POSIX) | child leads own PGID | `start_new_session=True` at launch; `os.killpg(proc.pid, ...)` signals ONLY child's group | Parent/shell/coordinator never signaled |
+| Process isolation (Windows) | child tree only | `taskkill /F /T /PID <child_pid>` targets only child's tree | Parent untouched |
 
 **All full-training and cache-build commands in §6 route through
 `scripts/ram_guard.py`.** Manual PowerShell comments alone do not satisfy the
 RAM safety requirement — the guard is a tested, enforceable wrapper
-(`tests/test_ram_guard.py`, 21 tests with simulated memory pressure).
+(`tests/test_ram_guard.py`, 27 tests with simulated memory pressure and
+POSIX process-group isolation regression tests).
 
-**Current free RAM at preparation time:** ~4.4 GiB (above 3 GiB stop guard,
+**Gate-1 VRAM measurement scope:** the 10 GB threshold applies to peak VRAM
+measured across the **complete representative training step** — both towers
+(pano + patch), 4 hard-negative encodings per sample, symmetric InfoNCE
+(tau=0.07), backward, and AdamW optimizer state allocation. This is NOT a
+pano-only measurement; the previous pano-only limitation is superseded.
+
+**Current free RAM at preparation time:** ~4.45 GiB (above 3 GiB stop guard,
 below 6 GiB launch gate — owner must verify before authorizing a run).
 
 ---
@@ -408,12 +479,12 @@ Full suite on this branch (CPU, `CUDA_VISIBLE_DEVICES` cleared,
 `C:/Users/nicol/lunar-x-view/solution/.venv/Scripts/python.exe`:
 
 ```
-Ran 204 tests in 4.466s
+Ran 230 tests in 9.631s
 OK
 ```
 
-Per-module counts (from unittest verbose output, recomputed after the
-re-review protocol corrections):
+Per-module counts (from unittest loader, recomputed after the
+acceptance-review safety corrections):
 
 | Module | Tests | Origin |
 |---|---|---|
@@ -429,22 +500,23 @@ re-review protocol corrections):
 | `test_preflight_1600x162` | 13 | new (original 7 findings) |
 | `test_eval_protocol_1600x162` | 20 | new (original 7 findings) |
 | **Original-findings subtotal** | **72** | |
-| `test_ram_guard` | 21 | new (re-review correction D) |
-| `test_gpu_memory_smoke` | 33 | new (re-review correction B) |
+| `test_ram_guard` | 27 | re-review correction D + acceptance Finding 2 (POSIX isolation) |
+| `test_gpu_memory_smoke` | 53 | re-review correction B + acceptance Finding 1 (representative step) |
 | `test_gate4_confirmation_protocol` | 28 | new (re-review correction A) |
-| **Re-review-corrections subtotal** | **82** | |
-| **Grand total** | **204** | |
+| **Re-review/acceptance-corrections subtotal** | **108** | |
+| **Grand total** | **230** | |
 
 ---
 
 ## 9. Remaining Blockers (NOT READY)
 
-1. **Focused independent acceptance review not yet performed** — the re-review
-   findings have been addressed in code and docs, but a fresh independent
-   reviewer must verify the corrections before the owner gate opens.
+1. **Focused independent acceptance review not yet performed on the latest
+   corrections** — the acceptance-review findings (Gate-1 representative step,
+   RAM-guard POSIX isolation) have been addressed in code and docs, but a fresh
+   independent reviewer must verify these corrections before the owner gate opens.
 2. **Owner training slot + RAM rule not selected** — the owner has NOT
    authorized a training slot or RAM rule. This task is preparation only.
-3. **Free RAM ~4.4 GiB < 6 GiB launch gate** — must be re-checked before any
+3. **Free RAM ~4.45 GiB < 6 GiB launch gate** — must be re-checked before any
    run; other processes drive fluctuation. The enforceable `ram_guard.py`
    wrapper will block launches below 6 GiB.
 4. **Full 1600x162 cache not built** — bounded by task scope; ~1.24 GB disk
@@ -457,29 +529,34 @@ re-review protocol corrections):
 
 ## 10. Suggested Addendum for PR #16 Feasibility Report
 
-> **Addendum (2027-01-02, updated after independent re-review):** The
-> independent pre-training review (`review-findings-1600x162.md`) found that
-> the PR #16 feasibility report's target branch (`dinov3-test-adapter` @
-> `3785c17`) has removed critical evaluation infrastructure: BEST-checkpoint
-> post-training eval, EMA support, and the `--device` flag. Additionally,
-> gradient accumulation was not implementable on either branch, and the
-> 1600x162 cache would have been built in the live read-only data root. The
-> coordinator decided to use a derivative of `Nicola17/newmodel-backbone` as
-> the execution target instead.
+> **Addendum (2027-01-02, updated after independent re-review and focused
+> acceptance review):** The independent pre-training review
+> (`review-findings-1600x162.md`) found that the PR #16 feasibility report's
+> target branch (`dinov3-test-adapter` @ `3785c17`) has removed critical
+> evaluation infrastructure: BEST-checkpoint post-training eval, EMA support,
+> and the `--device` flag. Additionally, gradient accumulation was not
+> implementable on either branch, and the 1600x162 cache would have been built
+> in the live read-only data root. The coordinator decided to use a derivative
+> of `Nicola17/newmodel-backbone` as the execution target instead.
 >
 > **All seven original code findings passed independent re-review**
 > (`re-review-1600x162-findings.md`): the re-reviewer independently confirmed
 > all 7 code fixes, 122 tests, preflight, and branch hygiene as PASS.
 >
-> **However, protocol corrections are still pending until focused independent
-> acceptance.** The re-review found 1 BLOCKER + 3 additional protocol issues
-> in the execution doc (misleading Gate-4 retrain command, comments-only
-> Gate 1, missing num_workers=0 override, no enforceable RAM stop guard).
-> These have been corrected on branch `newmodel-1600x162-fixes` (enforceable
-> `ram_guard.py`, executable `gpu_memory_smoke_1600x162.py`, genuine Gate-4
-> confirmation protocol via PR #10 tooling materialization, corrected test
-> counts), but **a focused independent acceptance review has NOT yet been
-> performed**. Overall readiness is **NOT** claimed. See
+> **Protocol corrections applied in two rounds.** Round 1 (re-review): 1
+> BLOCKER + 3 protocol issues corrected (misleading Gate-4 retrain command,
+> comments-only Gate 1, missing num_workers=0 override, no enforceable RAM
+> stop guard). Round 2 (focused acceptance review): 2 safety issues corrected
+> — Gate-1 smoke now executes a representative FULL training step (both
+> towers, 4 hard negatives/sample, symmetric InfoNCE tau=0.07, real AdamW with
+> optimizer.step, proper gradient accumulation with loss scaling), superseding
+> the previous pano-only measurement; and RAM-guard POSIX termination now uses
+> `start_new_session=True` with `os.killpg` targeting only the child's process
+> group (never the parent's), with regression tests exercising the real
+> Popen/_terminate_tree logic.
+>
+> **A further focused independent acceptance review has NOT yet been performed
+> on the Round-2 corrections.** Overall readiness is **NOT** claimed. See
 > `docs/newmodel-1600x162-execution.md` for details. The feasibility report's
 > technical measurements (strict load, cache equivalence, encoding cost)
 > remain valid; only the execution-target branch and the gate implementability
@@ -501,16 +578,24 @@ The focused independent acceptance reviewer should verify:
    confirm BEST-checkpoint loading, `--device` support, and EMA-off
 5. **Cache conversion equivalence** — run `tests/test_pano_cache.py` and
    spot-check byte-identity against `scripts/convert_panoramas.py`
-6. **RAM guard** — run `tests/test_ram_guard.py` and verify the launch gate
-   (>=6 GiB) and stop guard (<3 GiB) behavior with simulated memory
-7. **GPU smoke script** — run `tests/test_gpu_memory_smoke.py` and verify
-   argument validation, VRAM threshold behavior, and fallback semantics;
-   confirm `scripts/gpu_memory_smoke_1600x162.py --validate-args` works on CPU
+6. **RAM guard** — run `tests/test_ram_guard.py` (27 tests) and verify:
+   launch gate (>=6 GiB), stop guard (<3 GiB), POSIX `start_new_session=True`
+   at Popen, `os.killpg` targets child PGID (not parent), `os.getpgid` never
+   called, Windows `taskkill` targets child PID only
+7. **GPU smoke script** — run `tests/test_gpu_memory_smoke.py` (53 tests) and
+   verify: argument validation, VRAM threshold behavior, fallback semantics,
+   synthetic batch shapes/keys match training, CPU equivalence (both towers
+   receive gradients, AdamW from configure_optimizers, loss scaling by
+   1/accum), accumulation semantics (micro-batch counts, optimizer.step
+   timing); confirm `scripts/gpu_memory_smoke_1600x162.py --validate-args`
+   works on CPU. Verify the script output states the exact covered operations
+   (both towers, hard negatives, InfoNCE, AdamW) and the actual micro-batch/
+   optimizer-step counts.
 8. **Gate-4 confirmation protocol** — run
    `tests/test_gate4_confirmation_protocol.py` and verify the doc rejects the
    old retrain command and references the correct extract_frozen.py +
    readout_baselines.py protocol; verify
    `scripts/materialize_pr10_tooling.py --check` passes
-9. **No regression** — run the full test suite (all tests)
+9. **No regression** — run the full test suite (230 tests)
 10. **Branch hygiene** — confirm `Nicola17/newmodel-backbone` @ `72f284d` is
     untouched, all baseline/EMA checkpoints preserved, MLFlow history intact
