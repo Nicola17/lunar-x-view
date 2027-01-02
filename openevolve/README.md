@@ -2,15 +2,22 @@
 
 Companion files for [docs/openevolve-integration.md](../docs/openevolve-integration.md).
 
-## Status: Phase 1 baseline complete, smoke evolution blocked
+## Status: Phase 1 baseline complete; overnight read-out sweep done — embeddings near-chance
 
 **Phase 1 (done):** Frozen embeddings extracted from `exp1-infonce/best-epoch=12.ckpt`
 (MLFlow run `676048b23a35439f98e052bbf95c36fd`) on CPU. All 31 validation checks
 pass. Baseline penalty measured and regression guard verified.
 
-**Smoke evolution (blocked):** OpenEvolve is not installed in the project venv
-and no LLM provider credentials are configured in the environment. See
-`docs/openevolve-integration.md` §12 for the blocker report.
+**Overnight sweep (done 2027-01-02):** 180+ read-out variants systematically
+evaluated against frozen embeddings. **Key finding: exp1 embeddings are
+near-chance for localization** — best variant improves penalty by only 0.63%.
+Oracle upper bound is 0.31 but similarity ranking is near-random (median rank
+of true match = 247). See `docs/overnight-summary-2027-01-02.md` for full report.
+
+**Smoke evolution (blocked and moot):** OpenEvolve is not installed and no LLM
+credentials are configured. More fundamentally, LLM-based read-out evolution
+cannot extract signal that isn't in the embeddings. Recommend prioritizing new
+backbone training before revisiting read-out evolution.
 
 ## Files
 
@@ -21,6 +28,12 @@ and no LLM provider credentials are configured in the environment. See
 | `config.yaml` | OpenEvolve config template (verified against the official `default_config.yaml`): env-var API key, small population/islands, `enforce_evolve_blocks: true`, process isolation, token budget. |
 | `extract_embeddings.py` | Phase-1 frozen-embedding extraction script. Reads the live lunar-x-view checkout read-only; writes `.npz` files to `cache/` (gitignored). CPU-only, batch <= 64, num_workers=0, float32. |
 | `validate_baseline.py` | Phase-1 validation + baseline computation. 31 checks: shapes, dtypes, L2-normalization, checkpoint/config identity, penalty equivalence, read-out equivalence, metrics equivalence, determinism, regression guard trigger/clear/boundary. |
+| `experiment_harness.py` | Overnight: 11 read-out variants + metric computation for systematic evaluation. |
+| `advanced_variants_fast.py` | Overnight: vectorized advanced variants (spatial smoothing, density peak, Bayesian, consensus, graph propagation, reciprocal rank). |
+| `run_sweep.py` / `run_fast_sweep.py` | Overnight: sweep runners (171 total evaluations). |
+| `oracle_ensemble_analysis.py` | Overnight: oracle upper bounds + ensemble experiments. |
+| `validate_confirmation.py` | Overnight: confirmation split validation + learned calibration experiment. |
+| `grid_voting.py` | Overnight: grid-based spatial voting variant. |
 
 ## Phase-1 results (2027-01-02)
 
@@ -96,16 +109,37 @@ $PY openevolve/validate_baseline.py \
     --metadata cache/extraction_metadata.json
 ```
 
-## Smoke evolution — BLOCKED
+## Overnight read-out sweep results (2027-01-02)
 
-To unblock, the owner needs to provide one of:
-1. Install OpenEvolve: `<venv>/Scripts/python.exe -m pip install openevolve`
-2. An LLM API key in the environment (e.g. `OPENAI_API_KEY` or `GEMINI_API_KEY`)
-3. A local LLM server (Ollama/vLLM) endpoint
+180+ variants evaluated. Full report: `docs/overnight-summary-2027-01-02.md`.
 
-Then a minimal smoke run would be:
-```sh
-$PY -m openevolve.cli openevolve/initial_program.py openevolve/evaluator.py \
-    --config openevolve/config.yaml --iterations 1
-```
-(with `max_iterations: 1` and a tiny population override for the smoke test.)
+### Best variants (val split, sorted by penalty)
+
+| Rank | Variant | Penalty | Median | vs Baseline |
+|---|---|---|---|---|
+| 1 | density_peak (k=100, bw=320) | 0.993501 | 2759m | **-0.63%** |
+| 2 | kernel_density (bw=320, t=0.1) | 0.994388 | 2837m | -0.54% |
+| 3 | bayesian (k=100, σ=320) | 0.994800 | 2852m | -0.50% |
+| 4 | spatial_consensus (k=50, r=160) | 0.994926 | 2847m | -0.48% |
+| 5 | grid_interpolate (k=4, t=0.2) | 0.994993 | 2849m | -0.48% |
+| — | **baseline (k=10, t=0.05)** | **0.999768** | **2496m** | — |
+
+### Oracle upper bounds
+
+| Strategy | Penalty | Median |
+|---|---|---|
+| Mean of 50 nearest gallery (oracle) | 0.3051 | 16.7m |
+| Mean of 10 nearest gallery (oracle) | 0.3707 | 20.1m |
+| Nearest gallery (oracle) | 0.8076 | 64.8m |
+
+### Why read-out evolution can't help exp1
+
+- Similarity ranking is near-random: median rank of true match = **247** (of 5856)
+- Top-1 accuracy: **1.6%**, top-10: 9.5%, top-100: 35.3%
+- Learned calibration (ridge regression on 19 features) fails: penalty ~0.999
+- Ensembles don't help: best ensemble = 0.9947
+- Grid voting, spatial smoothing, graph propagation all near-chance
+
+**Conclusion:** The exp1-infonce backbone does not produce embeddings with
+sufficient geographic signal. Read-out evolution becomes viable only after a
+new backbone is trained with significantly better recall@1.
