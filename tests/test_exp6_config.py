@@ -104,7 +104,7 @@ class TestConvNeXtConfigSpec(unittest.TestCase):
         self.assertEqual(cfg.data.pano_dirname, "panoramas_800x81")
         self.assertEqual(int(cfg.data.patch_size), 64)
         self.assertEqual(int(cfg.data.batch_size), 8)   # measured ~7 GB on 12 GB GPU
-        self.assertLessEqual(int(cfg.data.num_workers), 2)
+        self.assertEqual(int(cfg.data.num_workers), 0)  # matches executed baseline d066103 exactly
 
     def test_optimizer_and_eval(self):
         cfg = self.cfg
@@ -131,7 +131,7 @@ class TestViT16ConfigSpec(unittest.TestCase):
     def test_resources(self):
         cfg = self.cfg
         self.assertEqual(int(cfg.data.batch_size), 16)  # measured ~8.7 GB on 12 GB GPU
-        self.assertLessEqual(int(cfg.data.num_workers), 2)
+        self.assertEqual(int(cfg.data.num_workers), 0)   # matches executed baseline d066103 exactly
 
     def test_loss_and_negatives_fixed(self):
         cfg = self.cfg
