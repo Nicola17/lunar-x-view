@@ -1,10 +1,10 @@
 # Test Prediction Spatial Diagnostics — ResNet newmodel (epoch 11)
 
-**Date:** 2027-01-02
-**Branch:** `dinov3-test-adapter` @ `dece0fb` (draft PR #16)
-**Checkpoint:** `newmodel-resnet18-infonce-800x81-lr5e4/best-epoch=11.ckpt` (val/median_error_m = 781.28 m)
-**Scope:** Aggregate CPU-only diagnostics on the 10,000 full test predictions. **No test labels used, no accuracy claimed.** TRAIN labels used only for distribution shape comparison.
-**Recommendation:** **SUBMIT-REVIEW** — see Section 7.
+**Date:** 2027-01-02 (Sections 4, 6, 7 corrected 2027-01-02 with measured val/confirmation evidence)
+**Branch:** `dinov3-test-adapter` @ `76d7020` (draft PR #16)
+**Checkpoint:** `newmodel-resnet18-infonce-800x81-lr5e4/best-epoch=11.ckpt` (val/median_error_m = 781.28 m is a **stride-8 checkpoint eval** — distinct from the stride-32 frozen read-out metrics in Section 6)
+**Scope:** Aggregate CPU-only diagnostics on the 10,000 full test predictions, plus measured spatial-bias analysis on the ALLOWED val (seed 42, 1,589 queries) and confirmation (seed 123, 1,187 queries) labels from the existing frozen stride-32 embeddings. **No test labels used or derived, no test accuracy claimed.**
+**Recommendation:** **HOLD** — see Section 7 (changed from SUBMIT-REVIEW after the measured evidence in Section 6).
 
 ---
 
@@ -168,7 +168,9 @@ The JS divergence of 0.294 indicates moderately different spatial distributions.
 | Fraction > 0.99 (collapse risk) | 0.00% |
 | Fraction < 0.10 (near-zero) | 0.00% |
 
-The similarity distribution is healthy: no embedding collapse (0% near 1.0), no dead predictions (0% near 0), good spread (0.50–0.90). This matches the validation behavior of the same checkpoint (val/median_error_m = 781.28 m on ROI3 val split, stride-8 eval).
+The similarity distribution is healthy on its own terms: no embedding collapse (0% near 1.0), no dead predictions (0% near 0), good spread (0.50–0.90).
+
+**Correction (measured, not inferred):** the earlier draft of this section claimed the test similarity "matches the validation behavior of the same checkpoint" and cited val/median_error_m = 781.28 m. That claim was unsupported and is removed: (a) 781.28 m comes from a **stride-8 checkpoint eval** (`docs/newmodel-backbone-results.md`), a different gallery geometry from the stride-32 frozen read-out that produced these predictions — the two must not be conflated; (b) no val similarity had actually been measured. Measured now on the frozen stride-32 embeddings (same checkpoint, ROI3 gallery of 5,856 positions): val (seed 42, n=1,589) top-1 similarity **mean 0.6735** (std 0.0793, range 0.411–0.899); confirmation (seed 123, n=1,187) **mean 0.6759** (std 0.0835, range 0.454–0.886). The test mean (0.7521) is therefore **higher** than the known-label splits, not matching them — but the galleries differ in size (ROI4 test gallery 21,840 positions vs ROI3 5,856), and the maximum similarity over a larger candidate set is stochastically larger, so the distributions are not like-for-like and no "match" claim can be made in either direction. What can be said: healthy test similarity does not clear the spatial concerns — see Sections 6 and 7.
 
 ---
 
@@ -195,53 +197,76 @@ This skew could mean:
 - **(a) Geographic reality:** Test panos were genuinely captured in the center-left/lower-middle portion of ROI4, and the model correctly localizes them there. The TRAIN labels are uniform because ROI3 panos were uniformly sampled, but ROI4 panos may have been collected differently.
 - **(b) Model bias:** The model systematically pulls predictions toward the center-left/lower-middle regardless of true position, possibly because those map areas have more distinctive features or because the model was trained on ROI3 and generalizes unevenly to ROI4.
 
-**Without test labels, (a) and (b) cannot be distinguished.** The val split (ROI3) showed median error 781 m, but ROI4 is a different geographic area and val performance does not guarantee test behavior.
+**Without test labels, (a) and (b) could not be distinguished.** Section 6 now measures (b) directly on the allowed val/confirmation labels: the submission read-out exhibits a systematic center pull and edge-region starvation on known-label data, so model/read-out bias is confirmed to exist and to produce exactly this signature. What remains unproven is only its magnitude on ROI4 test.
 
 ---
 
-## 6. Comparison with Validation Behavior (Same Checkpoint)
+## 6. Measured Validation/Confirmation Behavior (Same Checkpoint, Frozen Stride-32 Embeddings)
 
-| Metric | Val (ROI3, stride-8) | Test (ROI4, stride-32) |
-|--------|---------------------|------------------------|
-| Median error | 781.28 m | **Unknown** (no labels) |
-| Mean error | 2,053.6 m | **Unknown** |
-| Top-1 similarity mean | ~0.75 (inferred) | 0.7521 |
-| Spatial distribution | ~Uniform (matches TRAIN labels) | **Skewed** (center-left/lower-middle) |
-| Unique prediction positions | N/A | 10,000/10,000 (soft centroid) |
+**Correction:** the earlier draft of this section asserted "Top-1 similarity mean ~0.75 (inferred)" and "Spatial distribution ~Uniform (matches TRAIN labels)" without any measurement. Both claims are removed and replaced below with measured evidence from the existing frozen stride-32 embeddings (`newmodel_frozen_val.npz`, `newmodel_frozen_confirmation.npz`; ROI3 gallery of 5,856 positions) and the ALLOWED val/confirmation labels, analyzed with the validated PR #10 read-out tooling (`scripts/diagnose_val_confirmation_spatial_bias.py`; aggregates in gitignored `cache/val_confirmation_spatial_bias/`).
 
-The similarity distribution on test matches val health. The spatial skew on test has no val counterpart because ROI3 val labels are nearly uniform — if the model were unbiased, test predictions should also be roughly uniform **if** test panos were uniformly placed. The observed skew is the primary open question.
+### 6.1 Baseline reproduction (stride-32 frozen read-out — distinct from the stride-8 checkpoint eval)
+
+All published newmodel baseline metrics were reproduced **exactly** (53/53 metrics per split, max abs diff 0.0; no mismatches): val top-1 official 0.993709 / median 2,350.4 m; val soft-centroid k=10 official 0.999506 / median 2,129.7 m; confirmation top-1 official 0.987046 / median 2,444.3 m; confirmation soft-centroid official 0.999106 / median 2,109.2 m; ranking recall@100 0.596 (val) / 0.803 (conf); grid floor 0.808 / 0.806. These stride-32 frozen-read-out numbers are **not** the stride-8 checkpoint eval (val/median_error_m = 781.28 m, mean 2,053.6 m) and must be kept distinct. The official penalty is saturated (≈0.987–0.999) on both known-label splits: the matcher, not the read-out, remains the primary accuracy bottleneck.
+
+### 6.2 The known-label query distributions are spatial-block holdouts — not uniform
+
+`spatial_block_split` assigns whole 8×8 map cells to val with probability 0.15 (seeded), so val/confirmation queries come from held-out **regions**. Measured true-query histograms confirm entire map areas contain zero queries: the val split (seed 42) has **no queries with x > ~991 m** (right-15%-x region: n=0) and an empty y bin; the confirmation split (seed 123) has several empty 8×8 bins (20.9% of its queries in the top-20%-y region, 12.3% in the right-15%-x region). The earlier "val spatial distribution ~Uniform" claim was therefore false; predicted-vs-true comparisons below are paired per query and are not confounded by this block structure.
+
+### 6.3 Measured center pull of the submission read-out (soft top-10 centroid, τ=0.05)
+
+Paired per-query radial bias vs the ROI3 map center (−5, 0), i.e. ‖pred−center‖ − ‖true−center‖:
+
+| Read-out | Split | Mean radial diff | Median | Fraction pulled inward |
+|---|---|---|---|---|
+| top-1 argmax | val | −18.4 m | +91.4 m | 0.456 |
+| top-1 argmax | confirmation | +319.9 m | +20.3 m | 0.489 |
+| **soft centroid k=10** | **val** | **−1,334.3 m** | **−680.3 m** | **0.672** |
+| **soft centroid k=10** | **confirmation** | **−1,262.0 m** | **−1,004.7 m** | **0.751** |
+
+Mechanism, measured: the softmax weights over the top-10 gallery positions are near-uniform (effective sample size 7.4–7.7 of 10; mean top1−top10 similarity spread only 0.074–0.078), so the centroid averages ~8 gallery positions and regresses toward the **gallery centroid (−67.5, 12.5) ≈ map center (−5, 0)**. The top-1 argmax shows no such pull (inward fraction ≈ 0.46–0.49, i.e. chance). Mean signed bias is consistent: soft centroid val mean dx +567.9 m / dy −387.5 m; confirmation +269.5 / −188.5 m (true query means sit left/above center, so a center-ward pull is +dx/−dy).
+
+### 6.4 Measured regional starvation (conditional coverage of map-edge regions)
+
+P(prediction in region | true query in region), ROI3 regions: top-20%-y (y > 5,913 m), right-15%-x (x > 2,784.5 m):
+
+| Region | Split | n true in region | top-1 coverage | soft-centroid coverage | pred mass (soft) vs true mass |
+|---|---|---|---|---|---|
+| top-20%-y | val | 562 (35.4%) | 0.701 | 0.571 | 0.227 vs 0.354 |
+| top-20%-y | confirmation | 248 (20.9%) | 0.762 | 0.677 | 0.219 vs 0.209 |
+| right-15%-x | val | 0 | n/a | n/a | 0.001 vs 0.000 |
+| right-15%-x | confirmation | 146 (12.3%) | 0.473 | **0.116** | **0.014 vs 0.123** |
+
+On the confirmation split, only **11.6%** of queries truly in the right-15%-x region receive a soft-centroid prediction in that region (top-1: 47.3%), and the predicted mass there collapses to 1.4% vs the true 12.3% — measured regional starvation under the submission read-out. Predicted-vs-true JS divergence (normalized 8×8 histograms) is 0.396 (val) / 0.454 (conf) for the soft centroid vs 0.372 / 0.358 for top-1 — the soft centroid is *further* from the true block structure than top-1. Regional median errors (4×4 cells by true position) range 640–6,050 m with large systematic per-region dx/dy (full tables in `cache/val_confirmation_spatial_bias/summary.md`); e.g. confirmation soft-centroid cell x3_y2 (right edge): n=309, median 3,064 m, mean dx −1,944 m (pulled left, away from the right edge).
+
+### 6.5 What this does and does not establish (ROI3→ROI4 limitations, stated precisely)
+
+- **Established on known labels:** the submission read-out (soft top-10 centroid, τ=0.05) has a systematic center pull (≈1.3 km mean paired radial on both splits) and edge-region starvation (right-15%-x coverage 11.6%), caused by near-uniform softmax averaging toward the gallery centroid. This mechanism is gallery-geometry-driven and applies to any gallery, including ROI4's 21,840-position gallery.
+- **Consistent with, but not proof of, test behavior:** the test skew signature (empty top row, near-empty right column, center/lower-middle concentration) matches this measured bias mechanism, so geographic reality can no longer be assumed as the explanation. Consistency is not proof: val/confirmation are ROI3 region holdouts and measure the read-out bias mechanism on known labels, **not** ROI4 accuracy or the ROI4 label distribution. Test labels remain held out, underived, and unused; no test accuracy is claimed anywhere in this document.
 
 ---
 
-## 7. Recommendation: SUBMIT-REVIEW
+## 7. Recommendation: HOLD
 
-### Recommendation: **SUBMIT-REVIEW** (proceed to human submission review)
+### Recommendation: **HOLD** — do not submit the current soft-centroid predictions
 
-**Reasons FOR submitting:**
+**Why the recommendation changed from SUBMIT-REVIEW:** the previous caution ("if test panos were uniformly distributed, the skew suggests model bias; if not, it may be correct") is now resolved on known-label data. Section 6 measured that the **submission read-out itself** (soft top-10 centroid, τ=0.05) produces a systematic center pull (mean paired radial −1,334 m val / −1,262 m confirmation; 67%/75% of queries pulled inward) and edge-region starvation (confirmation right-15%-x conditional coverage 11.6%, predicted mass 1.4% vs true 12.3%), via near-uniform softmax averaging (ESS ≈ 7.5/10) toward the gallery centroid ≈ map center. The test skew signature (empty top row, near-empty right column, center/lower-middle concentration) matches this measured mechanism. Submitting predictions from a read-out with measured systematic spatial bias would bake that bias into the submission.
 
-1. **Format is valid:** 10,000/10,000 entries, IDs and coordinates consistent between raw and official JSON, all in bounds, deterministic output.
-2. **No spatial collapse:** All 10,000 soft-centroid positions are unique; nearest-neighbor distances are healthy (p50=49.8 m); no abnormal clustering at fine scales.
-3. **No embedding collapse:** Similarity distribution is healthy (mean 0.752, 0% near 1.0 or 0.0).
-4. **No leakage:** Filename index shows no meaningful correlation with predictions (|r| < 0.021).
-5. **No boundary confidence bias:** Similarity is independent of boundary distance (r=0.029).
-6. **Checkpoint is validated:** Same checkpoint achieved val/median_error_m = 781.28 m on ROI3.
+**What still holds from the earlier review:** format validity (10,000/10,000 consistent entries), no spatial collapse at fine scales, no embedding collapse, no filename/metadata leakage (|r| < 0.021), no boundary confidence bias (r=0.029). These are necessary but not sufficient — they do not clear the measured read-out bias.
 
-**Reasons for CAUTION (to be reviewed by the human):**
+**Decision on learned coarse-to-fine refinement: NOT evidence-backed in its proposed form.** The previously proposed scheme (stride-32 soft centroid as coarse prior + stride-8 local refinement in a window around the coarse prediction) inherits the measured bias: the refinement window would be centered on a center-pulled prior and would refine around the wrong location. The top-1 argmax alternative is also unusable as a coarse prior (median error 2.4 km on both known-label splits — far larger than any local window). Evidence-backed next steps instead:
 
-1. **Spatial skew:** The top ~20% of the map receives zero predictions, and 74% concentrate in lower-middle y bands. If test panos were uniformly distributed across ROI4, this suggests model bias. If test panos were non-uniformly collected, the skew may be correct. **The human reviewer should compare against any available information about test pano collection patterns.**
-2. **Stride-32 gallery:** The 160 m gallery spacing limits localization precision. The soft centroid mitigates this but a stride-16 or stride-8 gallery could improve accuracy at 4×/16× compute cost.
-3. **ROI3→ROI4 domain shift:** The model was trained on ROI3; ROI4 is geographically different. Val metrics do not guarantee test performance.
+1. **Replace/debias the read-out first** (cheap, CPU-only, on the existing frozen embeddings): top-1 shows no center pull, and ranking recall@100 (0.596 val / 0.803 conf) shows the embedding surfaces the true neighborhood within the top-100 similarities, so read-out-side gains are plausible. Evaluate the PR #10 read-out family (trimmed, consensus, geom_median, dist_decay) on val and re-score on the confirmation split before any test re-inference.
+2. **Embedding improvement remains the primary bottleneck**: official penalty is saturated (0.987–0.999) on both known-label splits against a grid floor of 0.806; no read-out can fix a matcher that ranks the true neighborhood at median rank 65 (val) / 23 (conf).
+3. **Re-evaluate learned coarse-to-fine only after** an unbiased coarse read-out exists and is validated on the confirmation split; the EMA ablation (already authorized) remains relevant to generalization stability but does not address the read-out bias measured here.
 
-**Next model/experiment implication:**
-- If human review reveals the spatial skew is **model bias** (not geographic reality), the highest-value next step is **learned coarse-to-fine refinement**: use the stride-32 soft centroid as a coarse prior, then refine with a finer gallery (stride-8) restricted to a local window around the coarse prediction. This directly addresses both the precision limit and any regional bias.
-- The **EMA ablation** (already authorized by the coordinator) targets late-training oscillation and may improve generalization stability to ROI4.
-- A **stride-16 gallery ablation** on the val split would quantify the precision/cost tradeoff before committing to full test re-inference.
+No submission has been made. Any future submission requires human review, AI-usage disclosure, and a human operator per the challenge rules.
 
 ---
 
 ## 8. Limitations
 
-1. **No test labels.** All diagnostics are label-free. No accuracy, error, or penalty metric can be computed. The spatial skew cannot be definitively attributed to model bias vs. geographic reality.
+1. **No test labels.** The test-prediction diagnostics (Sections 1–5) are label-free: no test accuracy, error, or penalty metric can be computed, and the test skew cannot be *definitively* attributed on test data alone. Known-label evidence (Section 6) confirms the read-out bias mechanism exists and produces this signature; its magnitude on ROI4 remains unmeasured.
 2. **TRAIN comparison is cross-region.** ROI3 (train) and ROI4 (test) are different geographic areas. Distributional differences are expected and do not directly imply model problems.
 3. **Aggregate only.** No per-ID data is exposed in committed files. Raw predictions and the official submission JSON remain in gitignored `cache/`.
 4. **CPU-only, single run.** Diagnostics are deterministic given the same input files. No GPU was used.
@@ -259,6 +284,9 @@ The similarity distribution on test matches val health. The spatial skew on test
 | Device | CPU only, num_workers=0 |
 | Disk | All outputs in gitignored `cache/test_prediction_diagnostics/` |
 | Runtime | <5 s for full diagnostics on 10,000 predictions |
+| Val/confirmation run RAM | 4.67 GiB start → 4.56 GiB end (gate 3.0 GiB, never approached) |
+| Val/confirmation run device | CPU only, num_workers=0, no GPU, no training |
+| Val/confirmation outputs | gitignored `cache/val_confirmation_spatial_bias/` (aggregates only) |
 
 ---
 
@@ -266,13 +294,18 @@ The similarity distribution on test matches val health. The spatial skew on test
 
 | Artifact | Path | Committed? |
 |----------|------|------------|
-| Diagnostic script | `scripts/diagnose_test_predictions.py` | **Yes** |
-| Unit tests | `tests/test_prediction_diagnostics.py` | **Yes** |
+| Diagnostic script (test predictions) | `scripts/diagnose_test_predictions.py` | **Yes** |
+| Unit tests (test predictions) | `tests/test_prediction_diagnostics.py` | **Yes** |
+| Val/confirmation spatial-bias script | `scripts/diagnose_val_confirmation_spatial_bias.py` | **Yes** |
+| Unit tests (val/confirmation bias) | `tests/test_val_confirmation_spatial_bias.py` | **Yes** |
 | This document | `docs/test-prediction-diagnostics.md` | **Yes** |
-| Aggregate results JSON | `cache/test_prediction_diagnostics/diagnostics_aggregate.json` | No (gitignored) |
-| Markdown summary | `cache/test_prediction_diagnostics/diagnostics_summary.md` | No (gitignored) |
+| Aggregate results JSON (test) | `cache/test_prediction_diagnostics/diagnostics_aggregate.json` | No (gitignored) |
+| Markdown summary (test) | `cache/test_prediction_diagnostics/diagnostics_summary.md` | No (gitignored) |
+| Aggregate results JSON (val/confirmation) | `cache/val_confirmation_spatial_bias/aggregate_results.json` | No (gitignored) |
+| Markdown summary (val/confirmation) | `cache/val_confirmation_spatial_bias/summary.md` | No (gitignored) |
 | Raw predictions | `cache/resnet_newmodel_test_inference/test_predictions_raw.json` | No (gitignored) |
 | Official submission | `cache/resnet_newmodel_submission_official.json` | No (gitignored) |
+| Frozen val/confirmation NPZs | `alternative-approaches/cache/newmodel_frozen_{val,confirmation}.npz` | No (read-only source, never copied) |
 
 ---
 
@@ -288,4 +321,14 @@ python scripts/diagnose_test_predictions.py \
     --output-dir cache/test_prediction_diagnostics
 
 python -m unittest tests.test_prediction_diagnostics -v
+
+# Val/confirmation spatial-bias analysis (read-only frozen NPZs + PR #10 tooling):
+python scripts/diagnose_val_confirmation_spatial_bias.py \
+    --val-npz "C:/Users/nicol/orca/workspaces/solution/alternative-approaches/cache/newmodel_frozen_val.npz" \
+    --conf-npz "C:/Users/nicol/orca/workspaces/solution/alternative-approaches/cache/newmodel_frozen_confirmation.npz" \
+    --pr10-dir "C:/Users/nicol/orca/workspaces/solution/alternative-approaches/cache/pr10" \
+    --published-json "C:/Users/nicol/orca/workspaces/solution/alternative-approaches/cache/pr10/readout_baselines_newmodel.json" \
+    --output-dir cache/val_confirmation_spatial_bias
+
+python -m unittest tests.test_val_confirmation_spatial_bias -v
 ```
