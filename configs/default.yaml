@@ -28,10 +28,10 @@ data:
   subset_val: 0               # >0: cap val set likewise
   edge_margin_m: 250.0        # drop labels closer than this to a map edge (zero-padded patches)
   hard_negatives: 4           # explicit negative patches per sample (triplet loss)
-  hard_negative_range_m: [400.0, 1000.0]  # offset range; min > patch width (64px = 320m) so negatives don't overlap the positive patch
+  hard_negative_range_m: [400.0, 1000.0]  # offset range; at 400 m the axis-aligned overlap is 0 but diagonal bearings still overlap up to ~1.4% for 64px/320m patches (zero overlap for EVERY bearing needs >= 320*sqrt(2) ~= 452.5 m; see docs/ring-negative-experiment.md §3)
   negative_mining_strategy: "uniform"  # "uniform" (U(hard_negative_range_m)) | "ring" (geographic distance rings)
-  ring_ranges_m: []           # for "ring": list of [min_m, max_m] distance rings, e.g. [[10,50],[50,200],[200,1000]]
-  min_negative_distance_m: 0.0  # hard floor on negative center distance (m); guards against false negatives from patch overlap
+  ring_ranges_m: []           # for "ring": list of [min_m, max_m] distance rings, e.g. [[227,320],[320,640],[640,1000]] (ring minimums should be >= min_negative_distance_m)
+  min_negative_distance_m: 0.0  # hard RADIAL floor on negative center distance (m). For a square patch of side W m it guarantees no negative center inside the positive patch for every bearing only when floor >= (W/2)*sqrt(2) (226.3 m for 64px/320m); zero overlap for every bearing needs floor >= W*sqrt(2) (452.5 m). See docs/ring-negative-experiment.md §3 and tests/test_ring_geometry.py
 
 # Model: two independent towers -> shared embedding space
 model:

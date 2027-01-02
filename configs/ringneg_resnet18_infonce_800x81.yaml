@@ -5,46 +5,78 @@
 # (Sample4Geo-style) samples negatives at multiple distance scales to teach
 # fine-grained position discrimination.
 #
-# SAFE DEFAULT RATIONALE (see docs/ring-negative-experiment.md for full analysis):
-# At 5 m/px, a 64px patch covers 320m x 320m. A negative center closer than
-# 160m (half patch width) falls INSIDE the positive patch, creating a false
-# negative (the model is told nearly-identical views are different). The
-# requested rings [10-50, 50-200, 200-1000]m were analyzed and found to have
-# 37-97% patch overlap for 64px patches. The safe default below uses rings
-# that keep every negative center at or beyond the positive patch edge:
+# SAFETY GEOMETRY (exact 2D analysis; see docs/ring-negative-experiment.md §3
+# and tests/test_ring_geometry.py — an earlier version of this config claimed
+# a 160 m floor was safe, which is FALSE for diagonal offsets):
+# At 5 m/px, a 64px patch covers 320m x 320m (half-width 160m). For a negative
+# center at radial distance r and bearing θ, offset (dx,dy) = (r cosθ, r sinθ):
+#   - center inside positive patch  <=>  |dx| < 160 AND |dy| < 160
+#   - exact overlap fraction        =  max(0,320-|dx|)*max(0,320-|dy|)/320^2
+# Exact radial thresholds, valid for EVERY bearing:
+#   - center-outside guarantee : r >= 160*sqrt(2) ≈ 226.27 m
+#     (at r=160, bearing 45° puts the center at (113.1,113.1) m — INSIDE)
+#   - zero-overlap guarantee    : r >= 320*sqrt(2) ≈ 452.55 m
+#     (at r=320, bearing 45° still overlaps ≈ 8.6%; at r=400 ≈ 1.4%)
 #
-#   Ring 1 [160, 320]m : center at patch edge to full patch width (hardest safe)
-#   Ring 2 [320, 640]m : 1x to 2x patch width (medium)
-#   Ring 3 [640, 1000]m: far negatives (preserves original 400-1000m signal)
+# CHOSEN DEFAULT (honest guarantee + disclosed residual risk):
+#   min_negative_distance_m = 227.0  (ceil of 160*sqrt(2)): guarantees NO
+#   negative center inside the positive patch for any bearing. It does NOT
+#   guarantee zero patch overlap — worst case ≈ 29.1% (axis bearing at 227 m),
+#   ≈ 8.6% at 320 m diagonal, ≈ 1.4% at 400 m; mean overlap over ring 1
+#   [227,320] ≈ 14.7%. A zero-overlap floor (>= 452.55 m) would push all rings
+#   into the 400-1000 m baseline range and void this ablation, so the residual
+#   overlap is an explicit, quantified risk acceptance (docs §3.4).
 #
-# To try the original aggressive rings, override:
+#   Ring 1 [227, 320]m : hardest negatives with the center-outside guarantee
+#   Ring 2 [320, 640]m : medium (worst-case overlap <= 8.6%, mean ≈ 0.4%)
+#   Ring 3 [640,1000]m : far negatives (zero overlap; preserves 400-1000m signal)
+#
+# Caveats: guarantee assumes augmentation.jitter_m = 0 (this config) — with
+# jitter j > 0 add j to the floor. Near map edges the dataset's final bounds
+# clamp (after 8 failed resamples) can pull a center inside the patch when the
+# positive is close to the valid-center boundary; with the inherited
+# edge_margin_m = 250 this affects only labels within ~400 m of an edge and
+# only after 8 consecutive out-of-bounds draws (docs §3.4).
+#
+# To try the original aggressive rings (expected severe false negatives —
+# centers inside the patch below 226.27 m; mean overlap ≈ 88% / 56%):
 #   data.ring_ranges_m='[[10,50],[50,200],[200,1000]]' data.min_negative_distance_m=0
 #
 # BACKBONE-AGNOSTIC: this config uses ResNet-18 for comparability with exp5,
 # but the ring mining implementation in src/pair_dataset.py is independent of
-# backbone and input resolution. It applies unchanged to DINOv3 (224x224
-# resized patches) and any future encoder. For 224px native patches at 5 m/px
-# (1120m wide), the safe floor rises to 560m — override min_negative_distance_m
-# accordingly, or keep 64px native patches resized to 224x224 for the model.
+# backbone and input resolution. It applies unchanged to DINOv3:
+#   - native 64px patches resized to 224x224 for the model: geographic coverage
+#     stays 320 m -> center-outside floor 160*sqrt(2) ≈ 226.3 m (use 227 m),
+#     zero-overlap floor 452.5 m — this config works unchanged;
+#   - native 224px patches at 5 m/px (1120 m wide, half-width 560 m):
+#     center-outside floor 560*sqrt(2) ≈ 791.9 m, zero-overlap floor
+#     1120*sqrt(2) ≈ 1583.9 m — override min_negative_distance_m and rings.
+# The initial DINOv3 baseline keeps 400-1000 m negatives fixed (docs §10).
 #
 # Baseline for ablation: same architecture with data.negative_mining_strategy="uniform"
 # and data.hard_negative_range_m=[400,1000] (the exp5/default configuration).
 #
-# Run (DO NOT launch yet — pending coordinator execution signal):
-#   .venv/bin/python scripts/train.py --config configs/ringneg_resnet18_infonce_800x81.yaml \
-#     data.root=/path/to/cache/lunar-x-view trainer.accelerator=cuda
+# Run (DO NOT launch yet — pending coordinator execution signal). Run from THIS
+# workspace root so checkpoints/ and mlruns/ land in its gitignored dirs; the
+# live checkout C:/Users/nicol/lunar-x-view/solution and its MLFlow DB stay
+# read-only. Data root auto-resolves read-only to C:/Users/nicol/lunar-x-view
+# (verified from this workspace: train_extracted/train, 10 808 panoramas_800x81):
+#   cd /c/Users/nicol/orca/workspaces/solution/openevolve-integration
+#   git checkout ring-negative-mining
+#   PY=C:/Users/nicol/lunar-x-view/solution/.venv/Scripts/python.exe
+#   "$PY" scripts/train.py --config configs/ringneg_resnet18_infonce_800x81.yaml
 #
-# Gallery evaluation (BEST checkpoint, model selection by gallery localization):
+# Gallery evaluation (BEST checkpoint, model selection by gallery localization;
+# this branch's scripts/evaluate.py has no --device flag — evals run on CPU):
 #   stride-32 (160m grid, matches exp5):
-#     .venv/bin/python scripts/evaluate.py \
+#     "$PY" scripts/evaluate.py \
 #       --config configs/ringneg_resnet18_infonce_800x81.yaml \
-#       --checkpoint checkpoints/ringneg-resnet18-infonce-800x81/best-epoch=XX.ckpt \
-#       data.root=/path/to/cache/lunar-x-view eval.gallery_stride_px=32
+#       --checkpoint checkpoints/ringneg-resnet18-infonce-800x81/best-epoch=NN.ckpt
 #   stride-8 (40m grid, finer localization):
-#     .venv/bin/python scripts/evaluate.py \
+#     "$PY" scripts/evaluate.py \
 #       --config configs/ringneg_resnet18_infonce_800x81.yaml \
-#       --checkpoint checkpoints/ringneg-resnet18-infonce-800x81/best-epoch=XX.ckpt \
-#       data.root=/path/to/cache/lunar-x-view eval.gallery_stride_px=8
+#       --checkpoint checkpoints/ringneg-resnet18-infonce-800x81/best-epoch=NN.ckpt \
+#       eval.gallery_stride_px=8
 
 run:
   name: "ringneg-resnet18-infonce-800x81"
@@ -55,7 +87,7 @@ run:
     pretraining: "imagenet1k-v1"
     panorama_cache: "panoramas_800x81"
     negative_mining: "ring"
-    ring_ranges_m: "[[160,320],[320,640],[640,1000]]"
+    ring_ranges_m: "[[227,320],[320,640],[640,1000]]"
 
 # === ONE-VARIABLE ABLATION vs exp5 baseline ===
 # Everything below is IDENTICAL to configs/exp5_resnet18_infonce_800x81.yaml
@@ -83,8 +115,12 @@ data:
   hard_negatives: 4
   # --- THE ONE VARIABLE: negative mining strategy ---
   negative_mining_strategy: "ring"
-  ring_ranges_m: [[160.0, 320.0], [320.0, 640.0], [640.0, 1000.0]]
-  min_negative_distance_m: 160.0  # half patch width (64px * 5m/px / 2); prevents false negatives
+  ring_ranges_m: [[227.0, 320.0], [320.0, 640.0], [640.0, 1000.0]]
+  # 227 = ceil(160*sqrt(2)): guarantees no negative center inside the 320 m
+  # positive patch for ANY bearing. Does NOT guarantee zero overlap (worst
+  # case 29.1% at 227 m axis bearing, 8.6% at 320 m diagonal) — disclosed,
+  # quantified risk acceptance; see docs/ring-negative-experiment.md §3.
+  min_negative_distance_m: 227.0
   # Baseline equivalent (for ablation comparison):
   #   negative_mining_strategy: "uniform"
   #   hard_negative_range_m: [400.0, 1000.0]

@@ -77,6 +77,16 @@ class PanoMapPairDataset(Dataset):
         min_negative_distance_m: hard floor on negative center distance (meters).
             Applied in both strategies to guard against false negatives from
             patch overlap. Default 0.0 (no floor beyond the range minimum).
+            The floor is a RADIAL (center-to-center) distance: for a square
+            patch of side W meters it guarantees that no negative center falls
+            inside the positive patch for EVERY bearing only when
+            floor >= (W/2)*sqrt(2) (e.g. 160*sqrt(2) ~= 226.3 m for 64 px /
+            320 m patches — a 160 m floor does NOT suffice at diagonal
+            bearings), and zero patch-area overlap for every bearing requires
+            floor >= W*sqrt(2) (~= 452.5 m for 320 m patches). The guarantee
+            also assumes jitter_m = 0 and that the final map-bounds clamp (used
+            near edges after 8 failed resamples) does not trigger. See
+            docs/ring-negative-experiment.md §3 and tests/test_ring_geometry.py.
         seed: RNG seed
         edge_margin_m: if > 0, drop labels closer than this to any map edge
             (their patches would be zero-padded; recommend >= src patch half
