@@ -1,0 +1,77 @@
+# OpenEvolve configuration template for the lunar-x-view read-out evolution.
+# Verified against openevolve configs/default_config.yaml and
+# docs/configuration.md (algorithmicsuperintelligence/openevolve, 2027-01-01).
+# Read docs/openevolve-integration.md BEFORE running anything: this template
+# is inert until the phase-1 frozen-embeddings setup exists.
+#
+# Run (phase 1 only, after setup):
+#   openevolve-run openevolve/initial_program.py openevolve/evaluator.py \
+#     --config openevolve/config.yaml --iterations 100
+
+max_iterations: 100
+max_total_tokens: 200000        # soft run-level token budget (reported usage)
+checkpoint_interval: 10
+random_seed: 42                 # OpenEvolve default; every component is seeded
+log_level: "INFO"
+
+# Evolution settings
+diff_based_evolution: true      # SEARCH/REPLACE diffs instead of full rewrites
+enforce_evolve_blocks: true     # revert LLM edits outside EVOLVE-BLOCK markers
+max_code_length: 20000
+
+# LLM configuration — the API key comes from the ENVIRONMENT, never this file.
+# OpenEvolve reads OPENAI_API_KEY by default; to name the variable explicitly:
+#   api_key: ${GEMINI_API_KEY}
+# Any OpenAI-compatible endpoint works (change api_base + model), including
+# local Ollama/vLLM servers; CLI providers (Claude Code, Copilot, Codex) need
+# no API key. See openevolve docs/llm-providers.md.
+llm:
+  models:
+    - name: "gemini-2.5-flash"
+      weight: 1.0
+  api_base: "https://generativelanguage.googleapis.com/v1beta/openai/"
+  temperature: 0.7
+  max_tokens: 8000
+  timeout: 120
+  retries: 3
+
+prompt:
+  system_message: >-
+    You are optimizing the kNN read-out of a cross-view lunar localization
+    system. The evolved function estimates rover positions (meters) from
+    L2-normalized panorama and map-patch embeddings via a soft top-k centroid
+    over cosine similarities. Improve localization accuracy as measured by
+    the official challenge penalty (0 within 5 m, 1 beyond 100 m, gated
+    exponential in between). Keep the function signature unchanged and
+    return a finite (Q, 2) array of positions in meters.
+  include_artifacts: true       # evaluator errors feed the next prompt
+
+database:
+  population_size: 50           # small: each evaluation is cheap but not free
+  archive_size: 20
+  num_islands: 3
+  migration_interval: 20
+  migration_rate: 0.1
+  elite_selection_ratio: 0.1
+  exploration_ratio: 0.2
+  exploitation_ratio: 0.7
+  # MAP-Elites diversity axes: built-ins + a custom evaluator metric.
+  # Fitness itself comes from combined_score (see evaluator.py).
+  feature_dimensions: ["complexity", "diversity", "official_score_mean"]
+  feature_bins: 10
+
+evaluator:
+  timeout: 120
+  isolation: "process"          # crash/timeout containment — NOT a sandbox
+  memory_limit_mb: 4096
+  cascade_evaluation: false     # evaluate() runs stage 1 then stage 2 itself
+  parallel_evaluations: 2
+  evaluator_args:
+    # Set embeddings_path at run time via --evaluator-args JSON or the
+    # LUNAR_XVIEW_EVOLVE_EMBEDDINGS env var; the .npz lives under cache/
+    # (gitignored) and is never committed. Baseline penalty for the
+    # regression guard comes from LUNAR_XVIEW_EVOLVE_BASELINE_PENALTY.
+    embeddings_path: ""
+    regression_tolerance: 0.05
+    top_k: 10
+    temperature: 0.05
