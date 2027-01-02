@@ -32,21 +32,40 @@ data:
 
 # Model: two independent towers -> shared embedding space
 model:
-  backbone: "conv"            # "conv" | "resnet18" | "resnet34" (ResNet: non-VAE losses only)
-  pretrained: false           # ResNet only: ImageNet1K-V1 weights (cached by torchvision)
-  imagenet_norm: true         # ResNet only: repeat grayscale to RGB + ImageNet normalization
+  backbone: "conv"            # "conv" | "resnet18" | "resnet34" | "dinov3_convnext_tiny" | "dinov3_vits16"
+                              #   (DINOv3: Meta foundation models, see docs/dinov3-exp6.md; non-VAE losses only)
+  pretrained: false           # ResNet: ImageNet1K-V1 weights; DINOv3: LVD-1689M weights via torch.hub
+  imagenet_norm: true         # ResNet/DINOv3: repeat grayscale to RGB + ImageNet normalization
   in_ch: 1                    # challenge panoramas and map patches are grayscale
   embed_dim: 128
   bn_neck: true               # BatchNorm1d on the embedding (ReID "BN neck"): removes the constant component that otherwise collapses cosine similarities at init (verified, see docs/project-notes.md §12)
   decoder_channels: [128, 64, 32]  # VAE decoders (loss.type vae/vae_pure)
+  # DINOv3 backbones only (dinov3_convnext_tiny | dinov3_vits16):
+  dinov3:
+    weights_path: ""          # LOCAL .pth downloaded after accepting Meta's DINOv3 License
+                             #   (https://ai.meta.com/resources/models-and-libraries/dinov3-downloads/);
+                             #   "" = hub default URL, which is license-gated (403 without accepting).
+                             #   Never commit weights; do not bypass the gate or use unofficial weights.
+    frozen: false             # true: freeze backbone weights (feature-smoke / linear-probe mode);
+                             #   false: fine-tune end-to-end (initial exp6 baseline)
+    hub_repo: "facebookresearch/dinov3"
   pano:
     channels: [32, 64, 128, 256]   # ConvEncoder only: stride-2 blocks (input 1x81x200)
     pool_hw: [4, 8]                # ConvEncoder only; ResNet uses global average pooling
     input_hw: [81, 200]            # input size (panoramas_200x81); VAE decoder output size
+    # DINOv3 only: input geometry applied INSIDE the encoder (src/input_geometry.py)
+    # so train/val/gallery/inference preprocessing always matches:
+    #   mode "native"     : pass through (ConvNeXt fully convolutional; ViT RoPE handles any size)
+    #   mode "resize"     : direct resize to target_hw (square->square for patches; pano = ablation only)
+    #   mode "resize_pad" : aspect-preserving fit inside target_hw + ImageNet-mean pad to target_hw
+    #   mode "tile"       : split width into <=max_tile_w tiles, each resize_pad to tile_hw,
+    #                       tile descriptors averaged before the projection neck
+    geometry: {mode: "native"}
   patch:
     channels: [32, 64, 128, 256]   # ConvEncoder only: input 1x64x64
     pool_hw: [4, 4]                # ConvEncoder only; ResNet uses global average pooling
     input_hw: [64, 64]             # = data.patch_size; VAE decoder output size
+    geometry: {mode: "native"}
 
 # Loss: batch-hard triplet margin on cosine similarity (embeddings L2-normalized)
 loss:
@@ -79,6 +98,9 @@ trainer:
   precision: "32-true"
   checkpoint_monitor: "val/median_error_m"  # metric for the "best" checkpoint ("" = none)
   checkpoint_mode: "min"      # "min" | "max"
+  ema_decay: 0.0              # >0: weight EMA (src/ema.py) — validation metrics, best-checkpoint
+                              #   selection and --ema evaluation use the EMA shadow weights;
+                              #   0.0 = disabled (default). Try 0.999 per optimizer step.
   resume: ""                  # "" = fresh; "auto" = continue from checkpoints/<run.name>/last.ckpt; or a path
 
 # Logging / MLFlow
