@@ -82,6 +82,9 @@ trainer:
   ema_decay: 0.0              # >0: weight EMA (src/ema.py) — validation metrics, best-checkpoint
                               #   selection and --ema evaluation use the EMA shadow weights;
                               #   0.0 = disabled (default). Try 0.999 per optimizer step.
+  accumulate_grad_batches: 1  # gradient accumulation steps (1 = no accumulation, default).
+                              #   effective batch = data.batch_size * accumulate_grad_batches.
+                              #   e.g. batch_size=16 + accumulate_grad_batches=2 -> effective batch 32.
   resume: ""                  # "" = fresh; "auto" = continue from checkpoints/<run.name>/last.ckpt; or a path
 
 # Logging / MLFlow

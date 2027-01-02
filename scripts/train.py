@@ -109,6 +109,12 @@ def main():
               f"selection use EMA weights (evaluate with scripts/evaluate.py --ema)")
     callbacks += [checkpoint_best, checkpoint_last, lr_monitor]
 
+    accumulate_grad_batches = int(cfg.trainer.get("accumulate_grad_batches", 1) or 1)
+    if accumulate_grad_batches > 1:
+        effective_batch = int(cfg.data.batch_size) * accumulate_grad_batches
+        print(f"Gradient accumulation x{accumulate_grad_batches} "
+              f"(batch_size={int(cfg.data.batch_size)} -> effective batch {effective_batch})")
+
     trainer = pl.Trainer(
         accelerator=str(cfg.trainer.accelerator),
         devices=1,
@@ -117,6 +123,7 @@ def main():
         callbacks=callbacks,
         log_every_n_steps=int(cfg.trainer.log_every_n_steps),
         precision=str(cfg.trainer.precision),
+        accumulate_grad_batches=accumulate_grad_batches,
         num_sanity_val_steps=0,  # val metrics/artifacts are epoch-end; skip the sanity pass
     )
 
