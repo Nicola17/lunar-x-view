@@ -280,8 +280,10 @@ data:
 | **Config geometry lock** | 2 | Shipped config floor ≥ 160·√2 (and < 320·√2 — zero overlap explicitly not claimed); all ring minimums ≥ floor |
 | **Sampler guarantee** | 2 | 500 sampled negatives with the shipped config: no center strictly inside the 320 m patch; near-diagonal bearings are exercised |
 
-**Full CPU suite: 44/44 tests pass** (32 ring-negative + 5 coordinate units +
+**Full CPU suite: 80/80 tests pass** (32 ring-negative [21 mining + 11 geometry]
++ 11 ringneg config spec + 12 EMA + 13 evaluate-device + 5 coordinate units +
 7 ResNet encoder). **py_compile**: all modified files compile cleanly.
+Free RAM during test run: ~4.8 GB (above the 2.5 GB stop threshold).
 
 ---
 
