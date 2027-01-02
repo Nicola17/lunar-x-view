@@ -11,16 +11,27 @@ files, metadata) are written to this workspace's cache/ directory (gitignored).
 
 Usage (from the openevolve-integration workspace):
 
+    # exp1 (ConvEncoder, panoramas_200x81):
     C:/Users/nicol/lunar-x-view/solution/.venv/Scripts/python.exe \
         openevolve/extract_embeddings.py \
         --live-repo C:/Users/nicol/lunar-x-view/solution \
         --checkpoint checkpoints/exp1-infonce/best-epoch=12.ckpt \
+        --config configs/default.yaml \
+        --override loss.type=infonce \
         --output-dir cache/
 
-Outputs (all under --output-dir, gitignored):
-    frozen_val.npz           — val-split query/gallery embeddings + positions
-    frozen_confirmation.npz  — confirmation-split query embeddings + positions
-    extraction_metadata.json — checkpoint hash, config, shapes, timestamp
+    # exp5 (ResNet-18, panoramas_800x81):
+    C:/Users/nicol/lunar-x-view/solution/.venv/Scripts/python.exe \
+        openevolve/extract_embeddings.py \
+        --live-repo C:/Users/nicol/lunar-x-view/solution \
+        --checkpoint checkpoints/exp5-resnet18-infonce-800x81/best-epoch=11.ckpt \
+        --config configs/default.yaml configs/exp5_resnet18_infonce_800x81.yaml \
+        --output-dir cache/ --output-suffix _exp5
+
+Outputs (all under --output-dir, gitignored; suffix from --output-suffix):
+    frozen_val{suffix}.npz           — val-split query/gallery embeddings + positions
+    frozen_confirmation{suffix}.npz  — confirmation-split query embeddings + positions
+    extraction_metadata{suffix}.json — checkpoint hash, config, shapes, timestamp
 
 The .npz keys match what openevolve/evaluator.py expects:
     query_emb    (Q, D) float32 L2-normalized panorama embeddings
@@ -55,8 +66,15 @@ def main():
                    help="path to the live lunar-x-view checkout (read-only)")
     p.add_argument("--checkpoint", required=True,
                    help="checkpoint path relative to --live-repo")
+    p.add_argument("--config", nargs="+", required=True,
+                   help="config YAML path(s) relative to --live-repo, merged left-to-right "
+                        "(e.g. configs/default.yaml configs/exp5_resnet18_infonce_800x81.yaml)")
+    p.add_argument("--override", nargs="*", default=None,
+                   help="dotlist config overrides applied last (e.g. loss.type=infonce)")
     p.add_argument("--output-dir", default="cache",
                    help="output directory for .npz files (default: cache/)")
+    p.add_argument("--output-suffix", default="",
+                   help="suffix for output filenames (e.g. '_exp5' -> frozen_val_exp5.npz)")
     p.add_argument("--batch-size", type=int, default=64,
                    help="encoding batch size (default: 64, must be <= 64)")
     p.add_argument("--gallery-stride-px", type=int, default=32,
@@ -103,13 +121,12 @@ def main():
     print(f"Device        : cpu")
     print()
 
-    # ----- Load the exp1 resolved config -----
-    # exp1-infonce = default.yaml + loss.type=infonce (verified against MLFlow
-    # run 676048b23a35439f98e052bbf95c36fd params).
-    config_paths = [str(live_repo / "configs" / "default.yaml")]
-    overrides = ["loss.type=infonce"]
+    # ----- Load the resolved config -----
+    config_paths = [str(live_repo / c) for c in args.config]
+    overrides = list(args.override) if args.override else []
     cfg = load_config(config_paths, overrides)
-    print(f"Config: default.yaml + {overrides}")
+    print(f"Config: {' + '.join(args.config)}" +
+          (f" + overrides {overrides}" if overrides else ""))
     print(f"  model.backbone={cfg.model.backbone}  embed_dim={cfg.model.embed_dim}  "
           f"bn_neck={cfg.model.bn_neck}")
     print(f"  data.patch_size={cfg.data.patch_size}  "
@@ -250,7 +267,8 @@ def main():
     print()
 
     # ----- Save frozen embeddings -----
-    val_npz = output_dir / "frozen_val.npz"
+    suffix = args.output_suffix
+    val_npz = output_dir / f"frozen_val{suffix}.npz"
     np.savez(
         val_npz,
         query_emb=q_val["z_pano"].numpy().astype(np.float32),
@@ -260,7 +278,7 @@ def main():
     )
     print(f"Saved: {val_npz}")
 
-    conf_npz = output_dir / "frozen_confirmation.npz"
+    conf_npz = output_dir / f"frozen_confirmation{suffix}.npz"
     np.savez(
         conf_npz,
         query_emb=q_conf["z_pano"].numpy().astype(np.float32),
@@ -280,11 +298,12 @@ def main():
         "checkpoint_epoch": int(state.get("epoch", -1)),
         "checkpoint_global_step": int(state.get("global_step", -1)),
         "config": {
-            "base": "configs/default.yaml",
+            "base": args.config,
             "overrides": overrides,
             "model_backbone": str(cfg.model.backbone),
             "model_embed_dim": int(cfg.model.embed_dim),
             "model_bn_neck": bool(cfg.model.bn_neck),
+            "model_pretrained": bool(cfg.model.get("pretrained", False)),
             "data_patch_size": int(cfg.data.patch_size),
             "data_pano_dirname": str(cfg.data.pano_dirname),
             "data_val_fraction": float(cfg.data.val_fraction),
@@ -316,7 +335,7 @@ def main():
             "frozen_confirmation_npz": str(conf_npz),
         },
     }
-    meta_path = output_dir / "extraction_metadata.json"
+    meta_path = output_dir / f"extraction_metadata{suffix}.json"
     with open(meta_path, "w") as f:
         json.dump(metadata, f, indent=2)
     print(f"Saved: {meta_path}")

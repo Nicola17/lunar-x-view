@@ -50,6 +50,8 @@ def main():
                    help="path to frozen_val.npz")
     p.add_argument("--metadata", required=True,
                    help="path to extraction_metadata.json")
+    p.add_argument("--expected-backbone", default="conv",
+                   help="expected model.backbone value (default: conv)")
     p.add_argument("--top-k", type=int, default=10)
     p.add_argument("--temperature", type=float, default=0.05)
     args = p.parse_args()
@@ -118,8 +120,8 @@ def main():
     check("metadata has checkpoint_sha256", "checkpoint_sha256" in meta)
     check("metadata has config", "config" in meta)
     cfg = meta.get("config", {})
-    check("model.backbone == conv", cfg.get("model_backbone") == "conv",
-          f"got {cfg.get('model_backbone')}")
+    check("model.backbone matches expected", cfg.get("model_backbone") == args.expected_backbone,
+          f"got {cfg.get('model_backbone')}, expected {args.expected_backbone}")
     check("model.embed_dim == 128", cfg.get("model_embed_dim") == 128,
           f"got {cfg.get('model_embed_dim')}")
     check("data.patch_size == 64", cfg.get("data_patch_size") == 64,
