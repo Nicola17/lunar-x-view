@@ -1,7 +1,8 @@
 # OpenEvolve integration proposal — iterative localization improvement
 
-Date: 2027-01-01 · Status: investigation only (draft PR) · No training, evolution
-runs, or paid API calls have been made for this document.
+Date: 2027-01-01 · Updated: 2027-01-02 · Status: phase-1 baseline complete;
+smoke evolution blocked (no OpenEvolve install / no LLM credentials) · No
+training runs or paid API calls have been made.
 
 ## 1. Summary and recommendation
 
@@ -245,8 +246,81 @@ is inert until the `.npz` exists (path via `evaluator_args.embeddings_path`,
 |---|---|
 | `docs/openevolve-integration.md` | This proposal. |
 | `openevolve/initial_program.py` | Marked-code demonstration: NumPy soft top-k centroid read-out inside EVOLVE-BLOCK markers + synthetic smoke demo. |
-| `openevolve/evaluator.py` | Evaluator stub: stage-1 static screen, stage-2 frozen-embedding scoring with official penalty + regression guard. |
+| `openevolve/evaluator.py` | Evaluator: stage-1 static screen, stage-2 frozen-embedding scoring with official penalty + regression guard. Validated against `src/localization.py` and `src/scoring.py`. |
 | `openevolve/config.yaml` | OpenEvolve config template (env-var key, small population, enforced blocks, process isolation, token budget). |
-| `openevolve/README.md` | Pointers and "do not run yet" warning. |
+| `openevolve/extract_embeddings.py` | Phase-1 frozen-embedding extraction (CPU-only, batch <= 64, num_workers=0, float32). Reads live checkout read-only; writes to `cache/` (gitignored). |
+| `openevolve/validate_baseline.py` | Phase-1 validation + baseline computation (31 checks). |
+| `openevolve/README.md` | Status, phase-1 results, usage instructions, smoke-evolution blocker. |
 
 No existing source, config, or notebook files are modified.
+
+## 12. Phase-1 results (2027-01-02)
+
+### Frozen embeddings extracted (CPU-only)
+
+Source checkpoint: `exp1-infonce/best-epoch=12.ckpt` (MLFlow run
+`676048b23a35439f98e052bbf95c36fd`, sha256 `f8ef7bcdd70ed10e...`, epoch 12,
+global_step 3744). Config: `default.yaml` + `loss.type=infonce` (ConvEncoder,
+channels [32,64,128,256], embed_dim=128, bn_neck=True, patch_size=64).
+
+| Artifact | Path (gitignored) | Shapes |
+|---|---|---|
+| Val split (seed 42) | `cache/frozen_val.npz` | query_emb (1589, 128) f32, gallery_emb (5856, 128) f32, gallery_pos (5856, 2) f64, true_xy (1589, 2) f64 |
+| Confirmation split (seed 123) | `cache/frozen_confirmation.npz` | query_emb (1187, 128) f32, same gallery, true_xy (1187, 2) f64 |
+| Metadata | `cache/extraction_metadata.json` | checkpoint sha256, resolved config, shapes, timestamp |
+
+Confirmation split has **0 overlap** with the val split. Extraction constraints
+honored: CPU-only, batch_size=64, num_workers=0, float32. Determinism verified
+(bitwise-identical re-encoding). No writes to the live checkout; no MLFlow
+logging.
+
+### Measured baseline (frozen val split, top_k=10, temperature=0.05)
+
+| Metric | Val split | Confirmation split |
+|---|---|---|
+| official_score_mean (penalty, lower better) | **0.99976792** | 0.99930643 |
+| combined_score (1 - penalty) | 0.00023208 | 0.00069357 |
+| median_error_m | 2496.34 m | 2331.47 m |
+| mean_error_m | 2991.22 m | 2947.21 m |
+| p90_error_m | 6253.43 m | 6109.33 m |
+| frac_within_5m | 0.000000 | 0.000000 |
+| frac_within_100m | 0.002517 | 0.005055 |
+
+**The exp1 checkpoint localizes near chance level** (penalty ~0.9998 of max
+1.0), consistent with its recall@1 ~0.10. This gives evolution substantial
+room: any candidate reducing mean penalty below 0.9998 is an improvement.
+
+### Validation: 31/31 checks passed
+
+- Embedding shapes, dtypes (float32), L2-normalization (max deviation 1.8e-7),
+  no NaN/inf
+- Checkpoint/config identity (sha256, backbone=conv, embed_dim=128,
+  patch_size=64, stride=32)
+- Penalty function equivalence vs `src/scoring.py`: max diff **0.0** over 10
+  test points
+- Read-out equivalence vs `src/localization.py: knn_localize`: max position
+  diff 1.76e-2 m (float32 vs float64 tolerance, well below the 5 m free
+  radius); top-1 argmax diff 0.0 m
+- Metrics equivalence (median/mean/penalty/frac_within) between evaluator
+  stage 2 and `src/localization.py: localization_metrics`
+- Evaluator determinism (identical results on re-run)
+- Regression guard: clears at 0% regression, triggers at >5% (verified against
+  a synthetic baseline of 0.5 since the real baseline ~0.9998 is near the 1.0
+  ceiling), provides error artifact, clears at exactly the +5% boundary
+  (strict `>`)
+
+### Smoke evolution — BLOCKED
+
+OpenEvolve is **not installed** in the project venv
+(`C:\Users\nicol\lunar-x-view\solution\.venv`) and **no LLM provider
+credentials** are configured (no `OPENAI_API_KEY`, `GEMINI_API_KEY`,
+`ANTHROPIC_API_KEY` in the environment; no `claude`/`codex`/`copilot`/`ollama`
+CLI available). Per the task instructions, work stopped after the validated
+baseline.
+
+To unblock, the owner needs to provide one of:
+1. `pip install openevolve` in the project venv
+2. An LLM API key in the environment
+3. A local LLM server (Ollama/vLLM) endpoint
+
+No paid API usage was incurred. No secrets were committed.
