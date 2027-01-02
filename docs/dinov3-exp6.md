@@ -229,8 +229,8 @@ after seeing results.** The confirmation protocol uses ONLY:
 `cache/pr10/`), but **`run_search` is NEVER called**. The imported functions
 are pure fixed read-out evaluators; the search entry point is not invoked.
 
-**Forbidden**: `readout_optimizer.py` as a script (its `--n-random` /
-`--n-refine` search), any read-out family beyond the fixed baselines, any
+**Forbidden**: `readout_optimizer.py` as a script (its random/refine search
+mode), any read-out family beyond the fixed baselines, any
 post-hoc read-out selection based on confirmation-split results.
 
 ### 9.3 Exact baseline anchors (from executed run d066103)
@@ -354,7 +354,7 @@ CUDA_VISIBLE_DEVICES="" "$PY" "$GUARD" --min-launch-gb 6 --min-stop-gb 1 --poll-
 ```
 
 **Forbidden commands** (read-out HOLD / protocol integrity):
-- `readout_optimizer.py` as a script with `--n-random` / `--n-refine` (search)
+- `readout_optimizer.py` as a script with random/refine search flags (hyperparameter search)
 - `train.py ... seed=123` as "confirmation" (retrains a new model — not a
   held-out evaluation of the existing BEST checkpoint)
 - Any command without the `ram_guard.py` wrapper
