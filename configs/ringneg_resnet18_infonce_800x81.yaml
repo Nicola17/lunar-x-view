@@ -1,9 +1,19 @@
-# Ring Negative Mining — one-variable ablation against the new-model baseline
+# Ring Negative Mining — one-variable ablation against the EXECUTED new-model baseline
 #
 # Hypothesis: existing 400-1000 m hard negatives never practice the 5-100 m
 # discrimination the official penalty rewards. Geographic ring negative mining
 # (Sample4Geo-style) samples negatives at multiple distance scales to teach
 # fine-grained position discrimination.
+#
+# BASELINE ANCHOR (executed 2027-01-02 on Nicola17/newmodel-backbone @ f78f9f5):
+#   MLFlow run d066103badfd44ef9d4b729b7d25c4fb (newmodel-resnet18-infonce-800x81-lr5e4)
+#   Best checkpoint: best-epoch=11.ckpt (val/median_error_m = 781.28 m, global_step 3456)
+#   Baseline used data.num_workers=0 (RAM safety override); batch_size=32 and all
+#   other model/optimizer values unchanged. This config matches: num_workers=0 is
+#   set below (NOT a model hyperparameter — a runtime/RAM-safety override that
+#   MUST match the baseline for a controlled comparison).
+#   Seed-123 confirmation split has NOT been run for the baseline; it must be
+#   included before any strong claims (see docs/ring-negative-experiment.md §7.3).
 #
 # SAFETY GEOMETRY (exact 2D analysis; see docs/ring-negative-experiment.md §3
 # and tests/test_ring_geometry.py — an earlier version of this config claimed
@@ -53,8 +63,15 @@
 #     1120*sqrt(2) ≈ 1583.9 m — override min_negative_distance_m and rings.
 # The initial DINOv3 baseline keeps 400-1000 m negatives fixed (docs §10).
 #
-# Baseline for ablation: same architecture with data.negative_mining_strategy="uniform"
-# and data.hard_negative_range_m=[400,1000] (the exp5/default configuration).
+# Baseline for ablation: the EXECUTED newmodel-backbone baseline (run
+# d066103badfd44ef9d4b729b7d25c4fb, best-epoch=11) with
+# data.negative_mining_strategy="uniform" and data.hard_negative_range_m=[400,1000].
+# To reproduce it from this branch (same code path, same num_workers=0):
+#   "$PY" scripts/train.py --config configs/ringneg_resnet18_infonce_800x81.yaml \
+#     run.name="baseline-resnet18-infonce-800x81-lr5e4" \
+#     data.negative_mining_strategy="uniform" \
+#     data.hard_negative_range_m='[400.0,1000.0]' \
+#     data.min_negative_distance_m=0.0
 #
 # Run (DO NOT launch yet — pending coordinator execution signal). Run from THIS
 # workspace root so checkpoints/ and mlruns/ land in its gitignored dirs; the
@@ -62,36 +79,52 @@
 # read-only. Data root auto-resolves read-only to C:/Users/nicol/lunar-x-view
 # (verified from this workspace: train_extracted/train, 10 808 panoramas_800x81):
 #   cd /c/Users/nicol/orca/workspaces/solution/openevolve-integration
-#   git checkout ring-negative-mining
+#   git checkout ring-negative-eval-aligned
 #   PY=C:/Users/nicol/lunar-x-view/solution/.venv/Scripts/python.exe
 #   "$PY" scripts/train.py --config configs/ringneg_resnet18_infonce_800x81.yaml
+#   -> checkpoints/ringneg-resnet18-infonce-800x81/{best-epoch=NN,last}.ckpt
+#   -> automatic post-training gallery eval of the BEST checkpoint at stride 32
+#      on the trainer device (scripts/train.py now loads best-epoch=NN.ckpt,
+#      not final weights — aligned with the executed baseline)
 #
-# Gallery evaluation (BEST checkpoint, model selection by gallery localization;
-# this branch's scripts/evaluate.py has no --device flag — evals run on CPU):
-#   stride-32 (160m grid, matches exp5):
+# Gallery evaluation (BEST checkpoint, --device auto for GPU encoding):
+#   stride-32 (160m grid, matches baseline):
 #     "$PY" scripts/evaluate.py \
 #       --config configs/ringneg_resnet18_infonce_800x81.yaml \
-#       --checkpoint checkpoints/ringneg-resnet18-infonce-800x81/best-epoch=NN.ckpt
+#       --checkpoint checkpoints/ringneg-resnet18-infonce-800x81/best-epoch=NN.ckpt \
+#       --device auto
 #   stride-8 (40m grid, finer localization):
 #     "$PY" scripts/evaluate.py \
 #       --config configs/ringneg_resnet18_infonce_800x81.yaml \
 #       --checkpoint checkpoints/ringneg-resnet18-infonce-800x81/best-epoch=NN.ckpt \
-#       eval.gallery_stride_px=8
+#       --device auto eval.gallery_stride_px=8
+#
+# Optional EMA variant (disabled by default to keep the ring vs non-EMA baseline
+# comparison controlled; enable per-run):
+#   "$PY" scripts/train.py --config configs/ringneg_resnet18_infonce_800x81.yaml \
+#     run.name="ringneg-resnet18-infonce-800x81-ema" trainer.ema_decay=0.999
+#   "$PY" scripts/evaluate.py \
+#     --config configs/ringneg_resnet18_infonce_800x81.yaml \
+#     --checkpoint checkpoints/ringneg-resnet18-infonce-800x81-ema/best-epoch=NN.ckpt \
+#     --device auto --ema
 
 run:
   name: "ringneg-resnet18-infonce-800x81"
   tags:
     experiment: "ringneg"
-    comparison_baseline: "exp5-resnet18-infonce-800x81"
+    comparison_baseline: "newmodel-resnet18-infonce-800x81-lr5e4 (run d066103badfd44ef9d4b729b7d25c4fb, best-epoch=11)"
     backbone: "resnet18"
     pretraining: "imagenet1k-v1"
     panorama_cache: "panoramas_800x81"
     negative_mining: "ring"
     ring_ranges_m: "[[227,320],[320,640],[640,1000]]"
 
-# === ONE-VARIABLE ABLATION vs exp5 baseline ===
-# Everything below is IDENTICAL to configs/exp5_resnet18_infonce_800x81.yaml
-# except the data.negative_mining_* keys (the single variable being tested).
+# === ONE-VARIABLE ABLATION vs executed newmodel-backbone baseline ===
+# Everything below is IDENTICAL to the executed baseline
+# (configs/newmodel_resnet18_infonce_800x81_lr5e4.yaml on Nicola17/newmodel-backbone,
+# run d066103badfd44ef9d4b729b7d25c4fb) except the data.negative_mining_* keys
+# (the single variable being tested). num_workers=0 matches the baseline's
+# RAM-safety runtime override (NOT a model hyperparameter).
 
 model:
   backbone: "resnet18"
@@ -110,7 +143,9 @@ loss:
 data:
   pano_dirname: "panoramas_800x81"
   batch_size: 32
-  num_workers: 2
+  num_workers: 0   # RAM-safety runtime override — MUST match the executed baseline
+                   # (run d066103badfd44ef9d4b729b7d25c4fb used data.num_workers=0).
+                   # NOT a model hyperparameter; kept identical for a controlled comparison.
   patch_size: 64
   hard_negatives: 4
   # --- THE ONE VARIABLE: negative mining strategy ---
@@ -135,6 +170,8 @@ trainer:
   precision: "32-true"
   checkpoint_monitor: "val/median_error_m"
   checkpoint_mode: "min"
+  ema_decay: 0.0   # EMA disabled by default — keeps ring vs non-EMA baseline controlled.
+                   # Optional EMA variant: override trainer.ema_decay=0.999 and eval with --ema.
 
 eval:
   run_after_training: true
