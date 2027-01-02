@@ -30,6 +30,7 @@ from omegaconf import OmegaConf
 
 from config import (flatten_config, load_config, resolve_artifact_location,
                     resolve_tracking_uri)
+from ema import EMACallback
 from lit_data import PairDataModule
 from triplet_module import CrossViewTripletModule
 
@@ -95,14 +96,34 @@ def main():
     )
     lr_monitor = LearningRateMonitor(logging_interval="epoch")
 
+    # Optional weight EMA (trainer.ema_decay > 0). The EMA callback MUST come
+    # before the ModelCheckpoint callbacks: it restores the online weights in
+    # on_validation_epoch_end, so checkpoints save online weights + the EMA
+    # shadow under checkpoint["ema"], while the monitored metric (and thus
+    # best-checkpoint selection) is computed on the EMA weights.
+    ema_decay = float(cfg.trainer.get("ema_decay", 0.0) or 0.0)
+    callbacks = []
+    if ema_decay > 0.0:
+        callbacks.append(EMACallback(decay=ema_decay))
+        print(f"Weight EMA enabled (decay={ema_decay}); validation and best-checkpoint "
+              f"selection use EMA weights (evaluate with scripts/evaluate.py --ema)")
+    callbacks += [checkpoint_best, checkpoint_last, lr_monitor]
+
+    accumulate_grad_batches = int(cfg.trainer.get("accumulate_grad_batches", 1) or 1)
+    if accumulate_grad_batches > 1:
+        effective_batch = int(cfg.data.batch_size) * accumulate_grad_batches
+        print(f"Gradient accumulation x{accumulate_grad_batches} "
+              f"(batch_size={int(cfg.data.batch_size)} -> effective batch {effective_batch})")
+
     trainer = pl.Trainer(
         accelerator=str(cfg.trainer.accelerator),
         devices=1,
         max_epochs=int(cfg.trainer.max_epochs),
         logger=mlf_logger,
-        callbacks=[checkpoint_best, checkpoint_last, lr_monitor],
+        callbacks=callbacks,
         log_every_n_steps=int(cfg.trainer.log_every_n_steps),
         precision=str(cfg.trainer.precision),
+        accumulate_grad_batches=accumulate_grad_batches,
         num_sanity_val_steps=0,  # val metrics/artifacts are epoch-end; skip the sanity pass
     )
 
@@ -140,13 +161,28 @@ def main():
     trainer.fit(model, datamodule=datamodule, ckpt_path=ckpt_path)
 
     # optional post-training localization validation (part 2 of the eval;
-    # part 1 metrics were already logged every epoch during training)
+    # part 1 metrics were already logged every epoch during training).
+    # Model selection uses the BEST checkpoint (monitored metric) evaluated
+    # with the full gallery workflow — not the final weights. When EMA was
+    # enabled, the EMA shadow weights are evaluated (the same weights the
+    # monitored validation metric saw).
     if bool(cfg.eval.get("run_after_training", False)):
         print("\n[train] running post-training localization evaluation...")
         try:
-            from evaluate import run_evaluation
+            from evaluate import load_model_from_checkpoint, resolve_device, run_evaluation
+            step = trainer.global_step
+            best_path = checkpoint_best.best_model_path
+            if best_path:
+                device = resolve_device(str(cfg.trainer.accelerator))
+                print(f"[train] best checkpoint: {best_path} "
+                      f"(device={device}, ema={ema_decay > 0})")
+                load_model_from_checkpoint(model, best_path, device=device,
+                                           use_ema=ema_decay > 0)
+            else:
+                print("[train] WARNING: no best checkpoint found (checkpoint_monitor "
+                      "empty or never improved); evaluating the final weights")
             run_evaluation(model, datamodule, cfg, logger=mlf_logger,
-                           step=trainer.global_step, include_pair_metrics=False)
+                           step=step, include_pair_metrics=False)
         except Exception as e:
             print(f"[train] WARNING: post-training evaluation failed: {e}")
 
