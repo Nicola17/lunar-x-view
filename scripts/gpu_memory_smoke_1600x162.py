@@ -2,10 +2,30 @@
 """
 Gate 1 — GPU memory smoke for the 1600x162 controlled ablation.
 
-Builds the controlled model from configs/newmodel_resnet18_infonce_1600x162.yaml,
-runs the intended fp32 forward+backward at the target batch size on random
-input of shape (B, 1, 162, 1600), measures peak VRAM, and aborts if peak
-exceeds the threshold (default 10 GB on the RTX 4070 12 GB).
+Builds the controlled model from configs/newmodel_resnet18_infonce_1600x162.yaml
+and executes a REPRESENTATIVE FULL TRAINING STEP matching the real training
+memory profile:
+
+  - Synthetic batch with the actual training keys/shapes:
+      pano        (B, 1, 162, 1600)  — panorama tower input
+      patch       (B, 1, 64, 64)     — positive patch tower input
+      neg_patches (B, 4, 1, 64, 64)  — 4 hard-negative patches per sample
+  - Both towers: encode_pano + encode_patch (via the real training_step)
+  - Hard-negative encoding: _encode_negs (4 negs/sample, config hard_negatives=4)
+  - Symmetric InfoNCE loss, tau=0.07 (config loss.type=infonce, symmetric=true)
+  - Real AdamW optimizer from configure_optimizers (lr=5e-4, weight_decay=1e-4)
+    including optimizer.step() so optimizer state allocation is in peak VRAM
+  - Backward pass through the complete graph
+
+Batch 32 / accum 1: ONE full training step (one micro-batch, one optimizer.step).
+Fallback batch 16 / accum 2: TWO micro-batch forward/backward passes, each loss
+scaled by 1/2, optimizer.step() after the second — matching real gradient
+accumulation semantics. Peak VRAM is measured across ALL micro-batches and the
+optimizer step. Effective batch 32 is preserved.
+
+The 10 GB abort threshold applies to the peak measured across this complete
+representative step (both towers + hard negatives + InfoNCE + AdamW states),
+NOT to a pano-only forward/backward.
 
 This script is NOT executed during CPU-only preparation. It is the explicit,
 invokable Gate-1 command referenced in docs/newmodel-1600x162-execution.md §6.
@@ -22,7 +42,9 @@ Fallback (if batch 32 exceeds the VRAM threshold):
         python scripts/gpu_memory_smoke_1600x162.py \
             --config configs/newmodel_resnet18_infonce_1600x162.yaml \
             --batch-size 16 --accumulate-grad-batches 2 --vram-threshold-gb 10
-    # batch 16 x accum 2 = effective batch 32 (preserved)
+    # batch 16 x accum 2 = effective batch 32 (preserved); TWO micro-batch
+    # forward/backward passes execute, loss scaled 1/2 each, optimizer.step
+    # after the second — matching real training accumulation semantics.
 
 CPU/mock testing (no GPU required):
     python scripts/gpu_memory_smoke_1600x162.py --validate-args --batch-size 32
@@ -55,13 +77,16 @@ DEFAULT_ACCUM = 1
 FALLBACK_BATCH_SIZE = 16
 FALLBACK_ACCUM = 2
 TARGET_EFFECTIVE_BATCH = 32
-INPUT_HW = (162, 1600)  # (H, W) for 1600x162 panoramas
+INPUT_HW = (162, 1600)       # (H, W) for 1600x162 panoramas
+PATCH_HW = (64, 64)          # (H, W) for 64px map patches
+HARD_NEGATIVES = 4           # config data.hard_negatives
 MIN_LAUNCH_RAM_GB = 6.0
 
 
 # ---------------------------------------------------------------------------
 # Pure/validation functions (unit-testable without a GPU)
 # ---------------------------------------------------------------------------
+
 
 def validate_args(batch_size: int, accumulate_grad_batches: int,
                   vram_threshold_gb: float) -> tuple[bool, str]:
@@ -102,6 +127,29 @@ def is_fallback_configuration(batch_size: int, accumulate_grad_batches: int) -> 
             and accumulate_grad_batches == FALLBACK_ACCUM)
 
 
+def build_synthetic_batch(batch_size: int, device, dtype, hard_negatives: int = HARD_NEGATIVES):
+    """Build a synthetic batch matching the real training batch keys/shapes.
+
+    Returns a dict with:
+      pano        (B, 1, 162, 1600)
+      patch       (B, 1, 64, 64)
+      neg_patches (B, N, 1, 64, 64)  where N = hard_negatives (4)
+      xy          (B, 2)
+
+    These are the exact keys consumed by CrossViewTripletModule.training_step.
+    """
+    import torch
+    h, w = INPUT_HW
+    ph, pw = PATCH_HW
+    b = batch_size
+    return {
+        "pano": torch.randn(b, 1, h, w, device=device, dtype=dtype),
+        "patch": torch.randn(b, 1, ph, pw, device=device, dtype=dtype),
+        "neg_patches": torch.randn(b, hard_negatives, 1, ph, pw, device=device, dtype=dtype),
+        "xy": torch.randn(b, 2, device=device, dtype=dtype),
+    }
+
+
 def parse_args(argv=None):
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -125,6 +173,7 @@ def parse_args(argv=None):
 # ---------------------------------------------------------------------------
 # GPU smoke execution (requires CUDA; NOT run during CPU-only preparation)
 # ---------------------------------------------------------------------------
+
 
 def run_smoke(args) -> int:
     """Execute the GPU memory smoke. Returns exit code."""
@@ -180,48 +229,93 @@ def run_smoke(args) -> int:
     ])
     print(f"[gate1-smoke] config: batch_size={cfg.data.batch_size} "
           f"accumulate_grad_batches={cfg.trainer.accumulate_grad_batches} "
-          f"precision={cfg.trainer.precision}", flush=True)
+          f"precision={cfg.trainer.precision} "
+          f"loss={cfg.loss.type} symmetric={cfg.loss.symmetric} "
+          f"tau={cfg.loss.temperature} hard_negatives={cfg.data.hard_negatives}",
+          flush=True)
 
     model = CrossViewTripletModule(cfg).to(device)
     model.train()
 
-    # Random input at the target resolution: (B, 1, 162, 1600)
-    h, w = INPUT_HW
+    # Real AdamW optimizer from configure_optimizers (NOT SGD).
+    # configure_optimizers may return a dict (with scheduler) or a bare optimizer.
+    opt_result = model.configure_optimizers()
+    if isinstance(opt_result, dict):
+        optimizer = opt_result["optimizer"]
+    else:
+        optimizer = opt_result
+    print(f"[gate1-smoke] optimizer: {type(optimizer).__name__} "
+          f"lr={optimizer.param_groups[0]['lr']} "
+          f"weight_decay={optimizer.param_groups[0]['weight_decay']}", flush=True)
+
     b = args.batch_size
-    print(f"[gate1-smoke] input shape: ({b}, 1, {h}, {w}) fp32", flush=True)
+    accum = args.accumulate_grad_batches
+    h, w = INPUT_HW
+    ph, pw = PATCH_HW
+    n_neg = int(cfg.data.hard_negatives)
+
+    print(f"[gate1-smoke] representative full training step:", flush=True)
+    print(f"[gate1-smoke]   pano        ({b}, 1, {h}, {w}) fp32", flush=True)
+    print(f"[gate1-smoke]   patch       ({b}, 1, {ph}, {pw}) fp32", flush=True)
+    print(f"[gate1-smoke]   neg_patches ({b}, {n_neg}, 1, {ph}, {pw}) fp32", flush=True)
+    print(f"[gate1-smoke]   micro-batches={accum}  optimizer.step after micro-batch #{accum}",
+          flush=True)
+    print(f"[gate1-smoke]   operations: encode_pano + encode_patch + _encode_negs + "
+          f"symmetric InfoNCE (tau={cfg.loss.temperature}) + backward + AdamW.step",
+          flush=True)
 
     torch.cuda.reset_peak_memory_stats()
     torch.cuda.synchronize()
 
-    # Forward + backward at fp32 (the intended training precision)
-    x = torch.randn(b, 1, h, w, device=device, dtype=torch.float32)
-    # The model expects (pano, patch) pairs; build a synthetic pair batch.
-    # CrossViewTripletModule.forward takes a batch dict — inspect its signature.
-    # For the smoke we only need to measure the encoder forward+backward VRAM,
-    # which dominates. We run the pano encoder on the full-resolution input.
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    micro_batches_run = 0
+    optimizer_steps_run = 0
 
     try:
-        # Forward+backward through the panorama encoder (the memory-dominant
-        # path at 1600x162). For non-VAE losses (infonce/triplet), pano_encoder
-        # is called directly; encode_pano is the public API used in training.
-        raw, z = model.encode_pano(x)
-        loss = z.pow(2).mean()  # dummy scalar loss to trigger backward
-        loss.backward()
-        optimizer.step()
-        torch.cuda.synchronize()
+        for micro_idx in range(accum):
+            batch = build_synthetic_batch(b, device, torch.float32, hard_negatives=n_neg)
+
+            # Use the REAL training_step path — this executes both towers,
+            # hard-negative encoding, and the symmetric InfoNCE loss exactly
+            # as in training. self.log() calls are no-ops outside a Trainer.
+            loss = model.training_step(batch, micro_idx)
+
+            # Gradient accumulation: scale loss by 1/accum so gradients
+            # average across micro-batches (matches Lightning semantics).
+            scaled_loss = loss / accum
+            scaled_loss.backward()
+            micro_batches_run += 1
+
+            # optimizer.step() only after the LAST micro-batch (matches
+            # Lightning accumulate_grad_batches semantics). This allocates
+            # AdamW state (exp_avg, exp_avg_sq) on first step — included in
+            # peak VRAM measurement.
+            if micro_idx == accum - 1:
+                optimizer.step()
+                optimizer.zero_grad()
+                optimizer_steps_run += 1
+
+            torch.cuda.synchronize()
+
     except Exception as e:
-        print(f"[gate1-smoke] ERROR during forward+backward: {e}", flush=True)
+        print(f"[gate1-smoke] ERROR during representative step: {e}", flush=True)
         return 1
 
     peak = torch.cuda.max_memory_allocated()
     within, msg = check_vram_threshold(peak, args.vram_threshold_gb)
+
+    print(f"[gate1-smoke] executed: {micro_batches_run} micro-batch forward/backward pass(es), "
+          f"{optimizer_steps_run} optimizer.step() call(s)", flush=True)
+    print(f"[gate1-smoke] covered operations: pano tower fwd+bwd, patch tower fwd+bwd, "
+          f"{n_neg} hard-negative encodings/sample, symmetric InfoNCE "
+          f"(tau={cfg.loss.temperature}), AdamW step (state allocation included)", flush=True)
     print(f"[gate1-smoke] {msg}", flush=True)
 
     if is_fallback_configuration(args.batch_size, args.accumulate_grad_batches):
         print(f"[gate1-smoke] FALLBACK configuration used: batch={args.batch_size} "
               f"+ accum={args.accumulate_grad_batches} = effective "
               f"{effective_batch(args.batch_size, args.accumulate_grad_batches)}. "
+              f"Executed {micro_batches_run} micro-batches with loss scaled 1/{accum} each; "
+              f"optimizer.step after micro-batch #{accum}. "
               f"This MUST be disclosed in the run record (MLFlow params) and results doc.",
               flush=True)
 
