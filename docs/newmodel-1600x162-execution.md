@@ -1,6 +1,6 @@
 # 1600x162 Controlled Ablation — Execution Preparation
 
-**Status: NOT READY** — pending independent re-review and owner slot/RAM authorization.
+**Status: NOT READY** — pending focused independent acceptance review, owner slot/RAM authorization, full cache build, and actual Gate-1 GPU smoke. Protocol corrections from the independent re-review (2027-01-02) have been applied; acceptance review has NOT yet been performed.
 
 **Branch:** `newmodel-1600x162-fixes` (derived from `Nicola17/newmodel-backbone` @ `72f284d`)
 **Date:** 2027-01-02
@@ -30,6 +30,8 @@ executed 800x81 baseline's critical evaluation infrastructure that
 
 ## 2. Review Findings — Resolution Status
 
+### 2.1 Original 7 findings (from `review-findings-1600x162.md`) — all confirmed PASS by independent re-review
+
 Reference: independent review at
 `C:/Users/nicol/.vibe/logs/session/unified/01a2d4c8-4226-713f-bbc2-7e3739c198b1/scratchpad/review-findings-1600x162.md`
 
@@ -42,6 +44,23 @@ Reference: independent review at
 | 5 | Misleading config comment ("EMA off, inherited") | HIGH | **RESOLVED** — new config has explicit `ema_decay: 0.0` with corrected comment |
 | 6 | `--device` support removed on dinov3-test-adapter | MEDIUM | **RESOLVED** — not using that branch; `--device` verified present via `tests/test_eval_protocol_1600x162.py` |
 | 7 | `src/pano_cache.py` missing on newmodel-backbone | MEDIUM | **RESOLVED** — ported from full-panorama-challenge @ 3785c17 with provenance; verified byte-identical to `convert_panoramas.py` |
+
+### 2.2 Re-review findings (from `re-review-1600x162-findings.md`) — protocol corrections applied in this update
+
+Reference: independent re-review at
+`C:/Users/nicol/.vibe/logs/session/unified/01a2d4ce-48eb-74b7-8df6-4f0cefb79fbd/scratchpad/re-review-1600x162-findings.md`
+
+The re-review **confirmed all 7 original code fixes, 122 tests, preflight, and
+branch hygiene as PASS**. It found 1 BLOCKER + 3 additional protocol issues in
+the execution doc, all addressed below:
+
+| # | Severity | Finding | Resolution in this update |
+|---|---|---|---|
+| A | **BLOCKER** | Gate-4 `seed=123` command retrains instead of confirming BEST checkpoint on seed-123 holdout | **CORRECTED** — §6 Gate 4 now documents the genuine protocol: evaluate the existing BEST checkpoint on the seed-123 spatial holdout via `cache/pr10/extract_frozen.py --confirmation-seed 123` + `cache/pr10/readout_baselines.py`. The old retrain command is removed. Regression tests in `tests/test_gate4_confirmation_protocol.py` reject the old command. |
+| B | HIGH | Gate 1 is comments-only, not an executable memory smoke | **CORRECTED** — new `scripts/gpu_memory_smoke_1600x162.py` is a real, explicitly invokable script. §6 Gate 1 now has the exact command. CPU/mock tests in `tests/test_gpu_memory_smoke.py`. |
+| C | MEDIUM | Gate 4 full-run lacks `data.num_workers=0` RAM-safe override | **CORRECTED** — all full-training and cache-build commands in §6 now include `data.num_workers=0` (cache: `--workers 1`). |
+| D | MEDIUM | Cache-build `--workers 8` has no enforceable 3 GiB stop guard | **CORRECTED** — new `scripts/ram_guard.py` is an enforceable wrapper (>=6 GiB launch gate, <3 GiB child-termination). All full-run and cache-build commands in §6 now route through it. Cache build uses `--workers 1`. Tests in `tests/test_ram_guard.py`. |
+| E | LOW | Doc §8 test arithmetic breakdown incorrect (total 122 correct) | **CORRECTED** — §8 now uses actual unittest verbose counts; breakdown is internally consistent. |
 
 ---
 
@@ -76,7 +95,7 @@ preserves effective batch 32.
   provenance header
 - **Verified byte-identical** to this branch's `scripts/convert_panoramas.py`
   at 200x81, 800x81, and 1600x162 on synthetic 6965x706 input (SHA-256 match)
-- 21 tests in `tests/test_pano_cache.py`
+- 17 tests in `tests/test_pano_cache.py`
 
 ### 3.4 Data-Root Overlay (`scripts/preflight_1600x162.py` + `tests/test_preflight_1600x162.py`)
 
@@ -89,14 +108,75 @@ preserves effective batch 32.
 - Preflight verifies: all inputs resolve, output dir is workspace-local and
   NOT under `C:/Users/nicol/lunar-x-view` or Synology
 - Usage: `set LUNAR_XVIEW_DATA_ROOT=C:/Users/nicol/orca/workspaces/solution/alternative-approaches/cache/data-root`
-- 12 tests in `tests/test_preflight_1600x162.py`
+- 13 tests in `tests/test_preflight_1600x162.py`
 
 ### 3.5 Evaluation Protocol Verification (`tests/test_eval_protocol_1600x162.py`)
 
-- 22 tests confirming: BEST-checkpoint load before post-training eval,
+- 20 tests confirming: BEST-checkpoint load before post-training eval,
   `--device auto|cpu|cuda|mps` support, `--ema` flag, `resolve_device`
   behavior, `load_model_from_checkpoint` online-vs-EMA, and the controlled
   config's eval protocol (EMA off, stride 32, monitor `val/median_error_m`)
+
+### 3.6 Enforceable RAM Guard (`scripts/ram_guard.py` + `tests/test_ram_guard.py`) — NEW
+
+- **`scripts/ram_guard.py`**: wrapper that enforces a free-RAM gate around any
+  child command:
+  - **Launch gate**: refuses to start the child unless free RAM >= 6 GiB
+  - **Stop guard**: polls free RAM while the child runs; terminates the child
+    (and its process tree) if free RAM drops below 3 GiB
+  - Cross-platform free-RAM reading (Windows CIM, Linux /proc/meminfo, macOS vm_stat)
+  - Exit codes: 0=child OK, 2=launch blocked, 3=stop guard tripped, else child's code
+- **`tests/test_ram_guard.py`**: 21 tests with simulated memory pressure and
+  mock child processes — launch gate blocking, stop guard termination, boundary
+  behavior, threshold validation, argument parsing. No real memory pressure.
+
+### 3.7 Executable Gate-1 GPU Memory Smoke (`scripts/gpu_memory_smoke_1600x162.py` + `tests/test_gpu_memory_smoke.py`) — NEW
+
+- **`scripts/gpu_memory_smoke_1600x162.py`**: real, invokable Gate-1 script:
+  - Builds the controlled model from `configs/newmodel_resnet18_infonce_1600x162.yaml`
+  - Runs fp32 forward+backward at the target batch size on random `(B, 1, 162, 1600)` input
+  - Measures peak VRAM via `torch.cuda.max_memory_allocated()`
+  - Aborts (exit 3) if peak VRAM > 10 GB threshold
+  - Validates effective batch = 32 (rejects configs that don't preserve it)
+  - Documents the batch-16 + accumulate-2 fallback (effective batch 32 preserved)
+  - Includes free-RAM launch pre-check (>= 6 GiB) unless already under `ram_guard.py`
+  - `--validate-args` mode for CPU-only CI testing (no GPU required)
+- **`tests/test_gpu_memory_smoke.py`**: 33 CPU/mock tests covering argument
+  validation, VRAM threshold behavior (pass/abort at boundary), fallback
+  semantics, effective-batch preservation, exit code mapping, and
+  `--validate-args` mode. The GPU smoke itself is NOT executed during
+  CPU-only preparation.
+
+### 3.8 PR #10 Confirmation Tooling Materialization (`scripts/materialize_pr10_tooling.py` + `scripts/readout_baselines.py`) — NEW
+
+- **`scripts/materialize_pr10_tooling.py`**: reproducibly materializes the
+  PR #10 confirmation tooling into gitignored `cache/pr10/` via `git show`
+  from `origin/Nicola17/alternative-approaches` (the same approach used for
+  the executed 800x81 confirmation in `docs/newmodel-ema-confirmation-results.md`
+  Part A). No branch operation; live checkout untouched.
+  - Materializes: `prototypes/extract_frozen.py`, `prototypes/readout_optimizer.py`
+  - Copies: `scripts/readout_baselines.py` (this branch's baseline read-out wrapper)
+  - `--check` mode verifies materialized files match their sources
+  - `--print-commands` prints the raw git-show commands for documentation
+- **`scripts/readout_baselines.py`**: committed to the repo (previously only
+  existed in gitignored `cache/pr10/`). Baseline-only read-out evaluation on
+  frozen embeddings (top-1, soft-centroid k=5/10/20, uniform top-k, exact
+  full-gallery rank/recall). Validated by exact reproduction (<1e-9) of every
+  published exp5 confirmation number. Locates `readout_optimizer.py` in
+  `cache/pr10/` at runtime.
+
+### 3.9 Gate-4 Confirmation Protocol Regression Tests (`tests/test_gate4_confirmation_protocol.py`) — NEW
+
+- Tests that reject the old misleading `train.py ... seed=123` retrain command
+- Tests that the doc references the correct protocol: `extract_frozen.py`
+  with `--confirmation-seed 123` on the BEST checkpoint, `readout_baselines.py`
+  on the frozen confirmation embeddings, PR #10 tooling materialization via
+  `git show`, and explicit "does NOT retrain" language
+- Tests that `scripts/materialize_pr10_tooling.py` exists and references the
+  correct PR #10 files
+- Tests that `scripts/readout_baselines.py` is committed to the repo
+- Tests that the doc references `ram_guard.py` and `gpu_memory_smoke_1600x162.py`
+- Cross-checks against the executed 800x81 confirmation doc
 
 ---
 
@@ -154,6 +234,9 @@ All commands assume:
 - `LUNAR_XVIEW_DATA_ROOT=C:/Users/nicol/orca/workspaces/solution/alternative-approaches/cache/data-root`
 - Project venv: `C:/Users/nicol/lunar-x-view/solution/.venv/Scripts/python.exe`
 - Run from `C:/Users/nicol/orca/workspaces/solution/alternative-approaches`
+- **Every full-training and cache-build command MUST be launched through
+  `scripts/ram_guard.py`** (enforceable >=6 GiB launch gate, <3 GiB stop guard)
+  and **MUST include `data.num_workers=0`** (cache build: `--workers 1`).
 
 ### Gate 0 — Preflight (already done, re-runnable)
 ```
@@ -161,53 +244,157 @@ python scripts/preflight_1600x162.py --check
 ```
 
 ### Gate 1 — GPU memory smoke (batch-32 fp32 forward+backward at 1600x162)
+
+Executable script: `scripts/gpu_memory_smoke_1600x162.py`. Builds the controlled
+model, runs fp32 forward+backward on random `(32, 1, 162, 1600)` input, measures
+peak VRAM, aborts above 10 GB. **NOT yet executed** — requires owner authorization
+and an idle GPU.
+
 ```
-# Manual: build model from config, run forward+backward on random (32,1,162,1600) input
-# Abort if peak VRAM > 10 GB
-# Fallback: data.batch_size=16 trainer.accumulate_grad_batches=2 (effective batch 32)
+rem Launch under the enforceable RAM guard (>=6 GiB launch, <3 GiB stop):
+python scripts/ram_guard.py -- \
+    python scripts/gpu_memory_smoke_1600x162.py \
+        --config configs/newmodel_resnet18_infonce_1600x162.yaml \
+        --batch-size 32 --vram-threshold-gb 10
 ```
 
-### Gate 2 — RAM gate
+**Fallback** (if batch 32 exceeds the 10 GB VRAM threshold) — preserves effective
+batch 32 via gradient accumulation:
 ```
-# Verify free RAM >= 6 GiB before launch; 3 GiB stop guard during run
+python scripts/ram_guard.py -- \
+    python scripts/gpu_memory_smoke_1600x162.py \
+        --config configs/newmodel_resnet18_infonce_1600x162.yaml \
+        --batch-size 16 --accumulate-grad-batches 2 --vram-threshold-gb 10
+rem batch 16 x accum 2 = effective batch 32 (preserved); MUST be disclosed in run record
+```
+
+CPU-only argument validation (no GPU required, safe to run now):
+```
+python scripts/gpu_memory_smoke_1600x162.py --validate-args --batch-size 32
+python scripts/gpu_memory_smoke_1600x162.py --validate-args --batch-size 16 --accumulate-grad-batches 2
+```
+
+### Gate 2 — RAM gate (enforced by `scripts/ram_guard.py`, not manual)
+
+The RAM gate is **enforced by the wrapper**, not by manual PowerShell checks.
+`scripts/ram_guard.py` reads free RAM from the OS, refuses to launch below
+6 GiB, and terminates the child if free RAM drops below 3 GiB during the run.
+
+Manual pre-check (informational only — the wrapper is the enforcement):
+```
 powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB"
 ```
 
 ### Gate 3 — 1-epoch subset loop smoke
+
 ```
 set LUNAR_XVIEW_DATA_ROOT=C:/Users/nicol/orca/workspaces/solution/alternative-approaches/cache/data-root
-python scripts/train.py --config configs/newmodel_resnet18_infonce_1600x162.yaml \
+python scripts/ram_guard.py -- \
+    python scripts/train.py --config configs/newmodel_resnet18_infonce_1600x162.yaml \
     trainer.max_epochs=1 data.subset_train=64 data.subset_val=32 data.num_workers=0
 ```
 
-### Gate 4 — Full 30-epoch run + evaluation protocol
+### Cache build (before Gate 3, after owner authorization)
+
+Uses `--workers 1` (RAM-safe; the old `--workers 8` is removed) and runs under
+the enforceable RAM guard:
+
 ```
 set LUNAR_XVIEW_DATA_ROOT=C:/Users/nicol/orca/workspaces/solution/alternative-approaches/cache/data-root
-python scripts/train.py --config configs/newmodel_resnet18_infonce_1600x162.yaml
-# Post-training eval runs automatically on the BEST checkpoint (run_after_training: true)
-# Seed-123 confirmation run required before any conclusion:
-python scripts/train.py --config configs/newmodel_resnet18_infonce_1600x162.yaml seed=123
+python scripts/ram_guard.py -- \
+    python scripts/convert_panoramas.py \
+        --input "C:/Users/nicol/Synology/SynologyDrive/development/lunar-x-view/train_extracted/train/panoramas" \
+        --output "C:/Users/nicol/orca/workspaces/solution/alternative-approaches/cache/data-root/train_extracted/train/panoramas_1600x162" \
+        --max-dim 1600 --aniso 1 --resample box --workers 1
 ```
 
-### Cache build (before Gate 3, after owner authorization)
+### Gate 4 — Full 30-epoch run + evaluation protocol
+
+#### 4a. Full training run (under RAM guard, num_workers=0)
+
 ```
 set LUNAR_XVIEW_DATA_ROOT=C:/Users/nicol/orca/workspaces/solution/alternative-approaches/cache/data-root
-python scripts/convert_panoramas.py \
-    --input "C:/Users/nicol/Synology/SynologyDrive/development/lunar-x-view/train_extracted/train/panoramas" \
-    --output "C:/Users/nicol/orca/workspaces/solution/alternative-approaches/cache/data-root/train_extracted/train/panoramas_1600x162" \
-    --max-dim 1600 --aniso 1 --resample box --workers 8
+python scripts/ram_guard.py -- \
+    python scripts/train.py --config configs/newmodel_resnet18_infonce_1600x162.yaml \
+    data.num_workers=0
+rem Post-training eval runs automatically on the BEST checkpoint (run_after_training: true)
 ```
+
+#### 4b. Seed-123 spatial-holdout confirmation (DOES NOT RETRAIN)
+
+**IMPORTANT: The confirmation does NOT retrain.** The old command
+`python scripts/train.py ... seed=123` is **removed** — it would retrain from
+scratch for 30 epochs with a different seed AND a different train/val split
+(`spatial_block_split` uses `cfg.seed`), producing a NEW model. That is not a
+confirmation.
+
+The genuine protocol evaluates the **existing seed-42 BEST checkpoint** on the
+**seed-123 spatial holdout** (0 overlap with the val split), using the same
+PR #10 tooling validated in the executed 800x81 confirmation
+(`docs/newmodel-ema-confirmation-results.md` Part A):
+
+**Step 1 — Materialize PR #10 tooling** (reproducible, into gitignored `cache/pr10/`):
+```
+python scripts/materialize_pr10_tooling.py
+rem Equivalent raw commands:
+rem   git show origin/Nicola17/alternative-approaches:prototypes/extract_frozen.py > cache/pr10/extract_frozen.py
+rem   git show origin/Nicola17/alternative-approaches:prototypes/readout_optimizer.py > cache/pr10/readout_optimizer.py
+rem   copy scripts/readout_baselines.py cache/pr10/readout_baselines.py
+```
+
+**Step 2 — Extract frozen embeddings** from the seed-42 BEST checkpoint on the
+seed-123 confirmation split (CPU-only, batch 32, num_workers=0):
+```
+set PY=C:/Users/nicol/lunar-x-view/solution/.venv/Scripts/python.exe
+CUDA_VISIBLE_DEVICES="" %PY% cache/pr10/extract_frozen.py \
+    --live-repo C:/Users/nicol/orca/workspaces/solution/alternative-approaches \
+    --checkpoint checkpoints/newmodel-resnet18-infonce-1600x162/best-epoch=NN.ckpt \
+    --config configs/newmodel_resnet18_infonce_1600x162.yaml \
+    --override model.pretrained=false \
+    --output-dir cache --prefix newmodel1600 --determinism-check \
+    --batch-size 32 --gallery-stride-px 32 --confirmation-seed 123
+rem Replace NN with the actual best epoch from the Gate-4a training run.
+rem model.pretrained=false is embedding-identical (strict load_state_dict
+rem overwrites every parameter/buffer); it only skips the ImageNet download.
+```
+
+**Step 3 — Baseline read-outs** on the frozen confirmation embeddings
+(validated pipeline — reproduces exp5 confirmation numbers to <1e-9):
+```
+%PY% cache/pr10/readout_baselines.py --npz cache/newmodel1600_frozen_val.npz \
+    --split newmodel1600_val --out cache/pr10/readout_baselines_newmodel1600.json
+%PY% cache/pr10/readout_baselines.py --npz cache/newmodel1600_frozen_confirmation.npz \
+    --split newmodel1600_conf --out cache/pr10/readout_baselines_newmodel1600.json
+```
+
+**Baseline reproduction/validation requirement:** before drawing any conclusion
+from the 1600x162 confirmation, the read-out pipeline MUST be validated by
+reproducing a known reference (as was done for the 800x81 confirmation, which
+reproduced every exp5 confirmation number to <1e-9). The extraction
+determinism check (`--determinism-check`) must pass bitwise.
+
+**What the confirmation evaluates:** the existing BEST checkpoint from the
+seed-42 run, on the seed-123 spatial holdout split (same `spatial_block_split`
+function, seed 123, 0 overlap with the seed-42 val split). It does **not**
+retrain, does **not** change the split, and does **not** produce a new model.
 
 ---
 
-## 7. Resource Guards
+## 7. Resource Guards (ENFORCEABLE)
 
-| Guard | Threshold | Action |
-|---|---|---|
-| Free RAM before launch | >= 6 GiB | Do not launch below |
-| Free RAM during run | >= 3 GiB | Stop immediately below |
-| GPU VRAM (Gate 1) | <= 10 GB peak | Abort; use batch-16 + accum-2 fallback |
-| GPU | RTX 4070 12 GB | 1600x162 batch-32 estimated 3-4 GB (fits with headroom) |
+| Guard | Threshold | Enforcement | Action |
+|---|---|---|---|
+| Free RAM before launch | >= 6 GiB | `scripts/ram_guard.py` launch gate (exit 2 if below) | Do not launch below |
+| Free RAM during run | >= 3 GiB | `scripts/ram_guard.py` stop guard (terminates child tree, exit 3) | Stop immediately below |
+| GPU VRAM (Gate 1) | <= 10 GB peak | `scripts/gpu_memory_smoke_1600x162.py` (exit 3 if above) | Abort; use batch-16 + accum-2 fallback |
+| GPU | RTX 4070 12 GB | — | 1600x162 batch-32 estimated 3-4 GB (fits with headroom) |
+| Dataloader workers | `data.num_workers=0` | Required in every full-run command (§6) | Prevents worker-process RAM pressure |
+| Cache-build workers | `--workers 1` | Required in cache-build command (§6) | Prevents parallel-process RAM pressure |
+
+**All full-training and cache-build commands in §6 route through
+`scripts/ram_guard.py`.** Manual PowerShell comments alone do not satisfy the
+RAM safety requirement — the guard is a tested, enforceable wrapper
+(`tests/test_ram_guard.py`, 21 tests with simulated memory pressure).
 
 **Current free RAM at preparation time:** ~4.4 GiB (above 3 GiB stop guard,
 below 6 GiB launch gate — owner must verify before authorizing a run).
@@ -217,60 +404,92 @@ below 6 GiB launch gate — owner must verify before authorizing a run).
 ## 8. Test Evidence
 
 Full suite on this branch (CPU, `CUDA_VISIBLE_DEVICES` cleared,
-`num_workers=0`):
+`num_workers=0`), run with
+`C:/Users/nicol/lunar-x-view/solution/.venv/Scripts/python.exe`:
 
 ```
-Ran 122 tests in 4.009s
+Ran 204 tests in 4.466s
 OK
 ```
 
-Breakdown:
-- 59 pre-existing tests (regression check — all pass)
-- 9 new: `tests/test_grad_accumulation.py`
-- 13 new: `tests/test_1600x162_config.py`
-- 21 new: `tests/test_pano_cache.py` (ported)
-- 12 new: `tests/test_preflight_1600x162.py`
-- 22 new: `tests/test_eval_protocol_1600x162.py`
-- (some overlap in counting; total new = 63)
+Per-module counts (from unittest verbose output, recomputed after the
+re-review protocol corrections):
+
+| Module | Tests | Origin |
+|---|---|---|
+| `test_coordinate_units` | 5 | pre-existing |
+| `test_ema` | 17 | pre-existing |
+| `test_evaluate_device` | 13 | pre-existing |
+| `test_newmodel_config` | 8 | pre-existing |
+| `test_resnet_encoder` | 7 | pre-existing |
+| **Pre-existing subtotal** | **50** | |
+| `test_grad_accumulation` | 9 | new (original 7 findings) |
+| `test_1600x162_config` | 13 | new (original 7 findings) |
+| `test_pano_cache` | 17 | new (original 7 findings) |
+| `test_preflight_1600x162` | 13 | new (original 7 findings) |
+| `test_eval_protocol_1600x162` | 20 | new (original 7 findings) |
+| **Original-findings subtotal** | **72** | |
+| `test_ram_guard` | 21 | new (re-review correction D) |
+| `test_gpu_memory_smoke` | 33 | new (re-review correction B) |
+| `test_gate4_confirmation_protocol` | 28 | new (re-review correction A) |
+| **Re-review-corrections subtotal** | **82** | |
+| **Grand total** | **204** | |
 
 ---
 
 ## 9. Remaining Blockers (NOT READY)
 
-1. **Owner training slot + RAM rule not selected** — the owner has NOT
+1. **Focused independent acceptance review not yet performed** — the re-review
+   findings have been addressed in code and docs, but a fresh independent
+   reviewer must verify the corrections before the owner gate opens.
+2. **Owner training slot + RAM rule not selected** — the owner has NOT
    authorized a training slot or RAM rule. This task is preparation only.
-2. **Free RAM ~4.4 GiB < 6 GiB launch gate** — must be re-checked before any
-   run; other processes drive fluctuation.
-3. **Full 1600x162 cache not built** — bounded by task scope; ~1.24 GB disk
-   needed, ~5-6 min single-threaded build time.
-4. **Gate 1 GPU memory smoke not run** — requires GPU access and owner
-   authorization.
-5. **Independent re-review pending** — this preparation must be independently
-   re-reviewed before the owner gate opens.
+3. **Free RAM ~4.4 GiB < 6 GiB launch gate** — must be re-checked before any
+   run; other processes drive fluctuation. The enforceable `ram_guard.py`
+   wrapper will block launches below 6 GiB.
+4. **Full 1600x162 cache not built** — bounded by task scope; ~1.24 GB disk
+   needed, ~5-6 min single-threaded build time (`--workers 1`).
+5. **Gate 1 GPU memory smoke not run** — the executable script
+   (`scripts/gpu_memory_smoke_1600x162.py`) is ready but requires GPU access
+   and owner authorization.
 
 ---
 
 ## 10. Suggested Addendum for PR #16 Feasibility Report
 
-> **Addendum (2027-01-02):** The independent pre-training review
-> (`review-findings-1600x162.md`) found that the PR #16 feasibility report's
-> target branch (`dinov3-test-adapter` @ `3785c17`) has removed critical
-> evaluation infrastructure: BEST-checkpoint post-training eval, EMA support,
-> and the `--device` flag. Additionally, gradient accumulation was not
-> implementable on either branch, and the 1600x162 cache would have been built
-> in the live read-only data root. The coordinator has decided to use a
-> derivative of `Nicola17/newmodel-backbone` as the execution target instead.
-> All critical findings have been addressed on branch
-> `newmodel-1600x162-fixes`; see `docs/newmodel-1600x162-execution.md` for
-> details. The feasibility report's technical measurements (strict load, cache
-> equivalence, encoding cost) remain valid; only the execution-target branch
-> and the gate implementability conclusions are superseded.
+> **Addendum (2027-01-02, updated after independent re-review):** The
+> independent pre-training review (`review-findings-1600x162.md`) found that
+> the PR #16 feasibility report's target branch (`dinov3-test-adapter` @
+> `3785c17`) has removed critical evaluation infrastructure: BEST-checkpoint
+> post-training eval, EMA support, and the `--device` flag. Additionally,
+> gradient accumulation was not implementable on either branch, and the
+> 1600x162 cache would have been built in the live read-only data root. The
+> coordinator decided to use a derivative of `Nicola17/newmodel-backbone` as
+> the execution target instead.
+>
+> **All seven original code findings passed independent re-review**
+> (`re-review-1600x162-findings.md`): the re-reviewer independently confirmed
+> all 7 code fixes, 122 tests, preflight, and branch hygiene as PASS.
+>
+> **However, protocol corrections are still pending until focused independent
+> acceptance.** The re-review found 1 BLOCKER + 3 additional protocol issues
+> in the execution doc (misleading Gate-4 retrain command, comments-only
+> Gate 1, missing num_workers=0 override, no enforceable RAM stop guard).
+> These have been corrected on branch `newmodel-1600x162-fixes` (enforceable
+> `ram_guard.py`, executable `gpu_memory_smoke_1600x162.py`, genuine Gate-4
+> confirmation protocol via PR #10 tooling materialization, corrected test
+> counts), but **a focused independent acceptance review has NOT yet been
+> performed**. Overall readiness is **NOT** claimed. See
+> `docs/newmodel-1600x162-execution.md` for details. The feasibility report's
+> technical measurements (strict load, cache equivalence, encoding cost)
+> remain valid; only the execution-target branch and the gate implementability
+> conclusions are superseded.
 
 ---
 
-## 11. Independent Re-Review Scope
+## 11. Independent Acceptance Review Scope
 
-The independent re-reviewer should verify:
+The focused independent acceptance reviewer should verify:
 
 1. **Resolved-config diff** — run `tests/test_1600x162_config.py` and
    independently confirm the only model/data change is `data.pano_dirname`
@@ -282,6 +501,16 @@ The independent re-reviewer should verify:
    confirm BEST-checkpoint loading, `--device` support, and EMA-off
 5. **Cache conversion equivalence** — run `tests/test_pano_cache.py` and
    spot-check byte-identity against `scripts/convert_panoramas.py`
-6. **No regression** — run the full test suite (122 tests)
-7. **Branch hygiene** — confirm `Nicola17/newmodel-backbone` @ `72f284d` is
-   untouched, all baseline/EMA checkpoints preserved, MLFlow history intact
+6. **RAM guard** — run `tests/test_ram_guard.py` and verify the launch gate
+   (>=6 GiB) and stop guard (<3 GiB) behavior with simulated memory
+7. **GPU smoke script** — run `tests/test_gpu_memory_smoke.py` and verify
+   argument validation, VRAM threshold behavior, and fallback semantics;
+   confirm `scripts/gpu_memory_smoke_1600x162.py --validate-args` works on CPU
+8. **Gate-4 confirmation protocol** — run
+   `tests/test_gate4_confirmation_protocol.py` and verify the doc rejects the
+   old retrain command and references the correct extract_frozen.py +
+   readout_baselines.py protocol; verify
+   `scripts/materialize_pr10_tooling.py --check` passes
+9. **No regression** — run the full test suite (all tests)
+10. **Branch hygiene** — confirm `Nicola17/newmodel-backbone` @ `72f284d` is
+    untouched, all baseline/EMA checkpoints preserved, MLFlow history intact
