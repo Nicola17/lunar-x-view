@@ -1,0 +1,110 @@
+# Ring Negative Mining — one-variable ablation against the new-model baseline
+#
+# Hypothesis: existing 400-1000 m hard negatives never practice the 5-100 m
+# discrimination the official penalty rewards. Geographic ring negative mining
+# (Sample4Geo-style) samples negatives at multiple distance scales to teach
+# fine-grained position discrimination.
+#
+# SAFE DEFAULT RATIONALE (see docs/ring-negative-experiment.md for full analysis):
+# At 5 m/px, a 64px patch covers 320m x 320m. A negative center closer than
+# 160m (half patch width) falls INSIDE the positive patch, creating a false
+# negative (the model is told nearly-identical views are different). The
+# requested rings [10-50, 50-200, 200-1000]m were analyzed and found to have
+# 37-97% patch overlap for 64px patches. The safe default below uses rings
+# that keep every negative center at or beyond the positive patch edge:
+#
+#   Ring 1 [160, 320]m : center at patch edge to full patch width (hardest safe)
+#   Ring 2 [320, 640]m : 1x to 2x patch width (medium)
+#   Ring 3 [640, 1000]m: far negatives (preserves original 400-1000m signal)
+#
+# To try the original aggressive rings, override:
+#   data.ring_ranges_m='[[10,50],[50,200],[200,1000]]' data.min_negative_distance_m=0
+#
+# BACKBONE-AGNOSTIC: this config uses ResNet-18 for comparability with exp5,
+# but the ring mining implementation in src/pair_dataset.py is independent of
+# backbone and input resolution. It applies unchanged to DINOv3 (224x224
+# resized patches) and any future encoder. For 224px native patches at 5 m/px
+# (1120m wide), the safe floor rises to 560m — override min_negative_distance_m
+# accordingly, or keep 64px native patches resized to 224x224 for the model.
+#
+# Baseline for ablation: same architecture with data.negative_mining_strategy="uniform"
+# and data.hard_negative_range_m=[400,1000] (the exp5/default configuration).
+#
+# Run (DO NOT launch yet — pending coordinator execution signal):
+#   .venv/bin/python scripts/train.py --config configs/ringneg_resnet18_infonce_800x81.yaml \
+#     data.root=/path/to/cache/lunar-x-view trainer.accelerator=cuda
+#
+# Gallery evaluation (BEST checkpoint, model selection by gallery localization):
+#   stride-32 (160m grid, matches exp5):
+#     .venv/bin/python scripts/evaluate.py \
+#       --config configs/ringneg_resnet18_infonce_800x81.yaml \
+#       --checkpoint checkpoints/ringneg-resnet18-infonce-800x81/best-epoch=XX.ckpt \
+#       data.root=/path/to/cache/lunar-x-view eval.gallery_stride_px=32
+#   stride-8 (40m grid, finer localization):
+#     .venv/bin/python scripts/evaluate.py \
+#       --config configs/ringneg_resnet18_infonce_800x81.yaml \
+#       --checkpoint checkpoints/ringneg-resnet18-infonce-800x81/best-epoch=XX.ckpt \
+#       data.root=/path/to/cache/lunar-x-view eval.gallery_stride_px=8
+
+run:
+  name: "ringneg-resnet18-infonce-800x81"
+  tags:
+    experiment: "ringneg"
+    comparison_baseline: "exp5-resnet18-infonce-800x81"
+    backbone: "resnet18"
+    pretraining: "imagenet1k-v1"
+    panorama_cache: "panoramas_800x81"
+    negative_mining: "ring"
+    ring_ranges_m: "[[160,320],[320,640],[640,1000]]"
+
+# === ONE-VARIABLE ABLATION vs exp5 baseline ===
+# Everything below is IDENTICAL to configs/exp5_resnet18_infonce_800x81.yaml
+# except the data.negative_mining_* keys (the single variable being tested).
+
+model:
+  backbone: "resnet18"
+  pretrained: true
+  imagenet_norm: true
+  embed_dim: 128
+  bn_neck: true
+  pano:
+    input_hw: [81, 800]
+
+loss:
+  type: "infonce"
+  symmetric: true
+  temperature: 0.07
+
+data:
+  pano_dirname: "panoramas_800x81"
+  batch_size: 32
+  num_workers: 2
+  patch_size: 64
+  hard_negatives: 4
+  # --- THE ONE VARIABLE: negative mining strategy ---
+  negative_mining_strategy: "ring"
+  ring_ranges_m: [[160.0, 320.0], [320.0, 640.0], [640.0, 1000.0]]
+  min_negative_distance_m: 160.0  # half patch width (64px * 5m/px / 2); prevents false negatives
+  # Baseline equivalent (for ablation comparison):
+  #   negative_mining_strategy: "uniform"
+  #   hard_negative_range_m: [400.0, 1000.0]
+
+optimizer:
+  lr: 5.0e-4
+  weight_decay: 1.0e-4
+  scheduler: "cosine"
+
+trainer:
+  max_epochs: 30
+  precision: "32-true"
+  checkpoint_monitor: "val/median_error_m"
+  checkpoint_mode: "min"
+
+eval:
+  run_after_training: true
+  gallery_stride_px: 32
+
+logging:
+  artifact_every_n_epochs: 2
+
+seed: 42
