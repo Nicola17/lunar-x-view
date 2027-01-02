@@ -29,6 +29,9 @@ data:
   edge_margin_m: 250.0        # drop labels closer than this to a map edge (zero-padded patches)
   hard_negatives: 4           # explicit negative patches per sample (triplet loss)
   hard_negative_range_m: [400.0, 1000.0]  # offset range; min > patch width (64px = 320m) so negatives don't overlap the positive patch
+  negative_mining_strategy: "uniform"  # "uniform" (U(hard_negative_range_m)) | "ring" (geographic distance rings)
+  ring_ranges_m: []           # for "ring": list of [min_m, max_m] distance rings, e.g. [[10,50],[50,200],[200,1000]]
+  min_negative_distance_m: 0.0  # hard floor on negative center distance (m); guards against false negatives from patch overlap
 
 # Model: two independent towers -> shared embedding space
 model:

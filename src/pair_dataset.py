@@ -68,6 +68,15 @@ class PanoMapPairDataset(Dataset):
         jitter_m: patch-center jitter radius in meters (0 = exact label)
         hard_negatives: number of extra negative patches per item
         hard_negative_range: (min, max) offset in meters for negatives
+            (used when negative_mining_strategy="uniform")
+        negative_mining_strategy: "uniform" (sample U(hard_negative_range)) or
+            "ring" (sample from geographic distance rings, see ring_ranges_m)
+        ring_ranges_m: list of [min_m, max_m] distance rings for "ring" strategy,
+            e.g. [[10, 50], [50, 200], [200, 1000]]. Negatives are distributed
+            across rings round-robin. All values in METERS.
+        min_negative_distance_m: hard floor on negative center distance (meters).
+            Applied in both strategies to guard against false negatives from
+            patch overlap. Default 0.0 (no floor beyond the range minimum).
         seed: RNG seed
         edge_margin_m: if > 0, drop labels closer than this to any map edge
             (their patches would be zero-padded; recommend >= src patch half
@@ -80,7 +89,10 @@ class PanoMapPairDataset(Dataset):
                  photometric: bool = False, jitter_m: float = 0.0,
                  hard_negatives: int = 0,
                  hard_negative_range=(100.0, 1000.0), seed: int = 0,
-                 edge_margin_m: float = 0.0):
+                 edge_margin_m: float = 0.0,
+                 negative_mining_strategy: str = "uniform",
+                 ring_ranges_m=None,
+                 min_negative_distance_m: float = 0.0):
         self.pano_dir = Path(pano_dir)
         self.labels = pd.read_csv(labels_csv)
         if indices is not None:
@@ -110,7 +122,23 @@ class PanoMapPairDataset(Dataset):
         self.jitter_m = jitter_m
         self.hard_negatives = hard_negatives
         self.hn_range = hard_negative_range
+        self.negative_mining_strategy = negative_mining_strategy
+        self.min_negative_distance_m = float(min_negative_distance_m)
+        if negative_mining_strategy == "ring":
+            if not ring_ranges_m:
+                raise ValueError("ring_ranges_m required when negative_mining_strategy='ring'")
+            self.ring_ranges_m = [tuple(float(v) for v in r) for r in ring_ranges_m]
+            for lo, hi in self.ring_ranges_m:
+                if lo < 0 or hi <= lo:
+                    raise ValueError(f"invalid ring range [{lo}, {hi}]: need 0 <= lo < hi")
+        elif negative_mining_strategy == "uniform":
+            self.ring_ranges_m = None
+        else:
+            raise ValueError(
+                f"unknown negative_mining_strategy {negative_mining_strategy!r}; "
+                f"expected 'uniform' or 'ring'")
         self.rng = np.random.default_rng(seed)
+        self._ring_counter = 0  # round-robin ring selection
 
     def __len__(self) -> int:
         return len(self.labels)
@@ -132,12 +160,29 @@ class PanoMapPairDataset(Dataset):
         patch = yaw_map_patch(src, yaw, out_size=self.patch_size)
         return patch.astype(np.float32) / 255.0
 
+    def _sample_ring_distance(self) -> tuple:
+        """Sample (min_m, max_m) from the configured rings, round-robin.
+
+        Round-robin ensures each ring gets an equal share of negatives over
+        time, preventing any single scale from dominating the gradient.
+        """
+        idx = self._ring_counter % len(self.ring_ranges_m)
+        self._ring_counter += 1
+        return self.ring_ranges_m[idx]
+
     def _negative_xy(self, x_m: float, y_m: float):
         """Sample a hard-negative center, keeping its patch inside the map.
 
         Negatives sampled outside the map would be (mostly) zero-padded
         patches — useless as hard negatives — so resample a few times and
         finally clamp into the valid center range (src patch fully inside).
+
+        Two strategies:
+        - "uniform": distance ~ U(hn_range), the original behavior
+        - "ring": distance ~ U(ring_lo, ring_hi) with rings selected round-robin
+
+        Both enforce min_negative_distance_m as a hard floor and respect map
+        bounds. All distances are in METERS.
         """
         b = self.lmap.bounds
         margin = (self.src_size // 2) * self.lmap.resolution
@@ -146,7 +191,15 @@ class PanoMapPairDataset(Dataset):
         nx, ny = x_m, y_m
         for _ in range(8):
             ang = self.rng.uniform(0, 2 * np.pi)
-            r = self.rng.uniform(*self.hn_range)
+            if self.negative_mining_strategy == "ring":
+                r_lo, r_hi = self._sample_ring_distance()
+            else:
+                r_lo, r_hi = self.hn_range
+            # enforce the safety floor
+            r_lo = max(r_lo, self.min_negative_distance_m)
+            if r_hi <= r_lo:
+                r_hi = r_lo + 1.0  # degenerate ring: nudge to keep sampling valid
+            r = self.rng.uniform(r_lo, r_hi)
             nx, ny = x_m + r * np.cos(ang), y_m + r * np.sin(ang)
             if x_lo <= nx <= x_hi and y_lo <= ny <= y_hi:
                 return nx, ny

@@ -80,6 +80,9 @@ class PairDataModule(pl.LightningDataModule):
             hard_negative_range=tuple(float(v) for v in d.hard_negative_range_m),
             seed=int(cfg.seed),
             edge_margin_m=float(d.edge_margin_m),
+            negative_mining_strategy=str(d.get("negative_mining_strategy", "uniform")),
+            ring_ranges_m=(d.get("ring_ranges_m") or None),
+            min_negative_distance_m=float(d.get("min_negative_distance_m", 0.0)),
         )
         self.val_ds = PanoMapPairDataset(
             **common, indices=val_idx,
