@@ -66,7 +66,7 @@ class RingnegConfigTest(unittest.TestCase):
         """The ONE variable being tested: ring strategy + 227m floor + rings."""
         d = self.cfg.data
         self.assertEqual(str(d.negative_mining_strategy), "ring")
-        self.assertEqual([float(v) for v in d.min_negative_distance_m], 227.0)
+        self.assertAlmostEqual(float(d.min_negative_distance_m), 227.0)
         rings = [[float(lo), float(hi)] for lo, hi in d.ring_ranges_m]
         self.assertEqual(rings, [[227.0, 320.0], [320.0, 640.0], [640.0, 1000.0]])
 
