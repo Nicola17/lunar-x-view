@@ -111,8 +111,9 @@ max_dim=200/aniso=4; → 800×81 at max_dim=800/aniso=1).
 
 - `--max-dim N --aniso A` reproduces any train-cache geometry.
 - `--out-width W --out-height H` gives an explicit size for aspect-preserving /
-  backbone-native inputs (e.g. 224×224 for DINOv3/ConvNeXt). The BOX
-  area-average resampling is identical; only the target geometry changes.
+  backbone-native inputs. The BOX area-average resampling is identical; only
+  the target geometry changes. (DINOv3 tracks use the standard 800×81 cache —
+  geometry transforms happen inside the encoder, see §7.2.)
 
 ---
 
@@ -192,7 +193,6 @@ computed on the test region. Consequently:
 |------|------|
 | Test cache 800×81 (10,000 imgs) | **~247 MB** (measured 24.7 KB/img × 10,000) |
 | Test cache 200×81 (10,000 imgs) | ~15 MB (extrapolated) |
-| Test cache 224×224 (10,000 imgs, DINOv3) | ~300–500 MB (extrapolated) |
 | Full-res test panos (source, read-only) | ~27 GB (2.7 MB/img, already on Synology) |
 | Test map PNG | 14.5 MB |
 | Gallery embeddings (float32, 128-d) | stride 32: ~11 MB; stride 8: ~178 MB |
@@ -244,29 +244,45 @@ model.encode_patch(bchw_float_[0,1]) -> (raw, l2_normalized)
 ```
 `MapGallery` and `knn_localize` consume exactly this interface.
 
-### 7.2 DINOv3 / aspect-preserving backbones (adapter required)
+### 7.2 DINOv3 backbones (integrated — no adapter needed)
 
-DINOv3 (ViT-S/16, ConvNeXt-T) expects square ~224×224 inputs and 3-channel
-ImageNet-normalized tensors. The current pipeline feeds anisotropic grayscale
-caches (800×81 pano, 64×64 patch, 1 channel). To use a DINOv3 track:
+**Correction (2027-01-02):** PR #14 (branch `dinov3-exp6` @ `f6a6ba0`) verified
+that **both** real DINOv3 hub architectures accept **arbitrary input sizes**:
 
-1. **Cache**: build test (and train) caches at the backbone-native size with
-   `scripts/build_test_cache.py --out-width 224 --out-height 224 --resample box`
-   (BOX resampling preserved; geometry explicit).
-2. **Encoder adapter**: add a `DinoV3Encoder` to `src/encoders.py` following the
-   `ResNetEncoder` pattern — repeat grayscale to 3 channels, apply ImageNet
-   normalization, wrap `torch.hub.load('facebookresearch/dinov3', …)`, add the
-   same linear head + optional BN neck so `embed_dim` and the
-   `encode_pano`/`encode_patch` contract are unchanged. Register it in
-   `_build_view_encoder` in `src/triplet_module.py`.
-3. **Config**: new `configs/dinov3_*.yaml` with `model.backbone: dinov3_convnext_tiny`
-   (or similar) and `model.pano.input_hw: [224, 224]`.
+- `dinov3_convnext_tiny` (ConvNeXt-T) is fully convolutional — verified at
+  81×800, 96×800, 224×224 with the official hub model (`pretrained=False`).
+- `dinov3_vits16` (ViT-S/16) uses RoPE positional embeddings computed from the
+  actual H, W — verified at 81×800, 96×800, 224×224.
+
+**Square 224×224 is NOT a general DINOv3 requirement.** Square-squash
+(`geometry: {mode: "resize", target_hw: [224, 224]}` on a 10:1 panorama) is
+only an explicit ablation, not a mandate. No 224×224 cache is needed.
+
+The DINOv3 encoder (`src/dinov3_encoder.py`) and aspect-preserving input
+geometry (`src/input_geometry.py`) are now integrated into the same config
+system. To run test inference with a DINOv3 track:
+
+1. **Config**: use `configs/exp6_dinov3_convnext_tiny.yaml` or
+   `configs/exp6_dinov3_vits16.yaml` (layered on `configs/default.yaml`).
+   These set `model.backbone: dinov3_convnext_tiny` (or `dinov3_vits16`)
+   with native/aspect-preserving geometry:
+   - ConvNeXt-T: pano 800×81 **native** (fully convolutional, zero distortion);
+     map patches 64×64 → 224×224 (square→square, aspect preserved).
+   - ViT-S/16: pano 800×81 → **resize_pad** 96×800 (pad-only, no resample);
+     map patches 64×64 → 224×224.
+2. **Weights**: set `model.dinov3.weights_path=/absolute/path/to/model.pth`
+   after accepting Meta's DINOv3 License (see `docs/dinov3-exp6.md`). The hub
+   clone needs `termcolor` (install into `cache/pydeps` with
+   `pip install --target cache/pydeps termcolor` and set
+   `PYTHONPATH=cache/pydeps`; never modify the shared venv).
+3. **Cache**: use the **same** 800×81 test cache as the ResNet track
+   (`--max-dim 800 --aniso 1 --resample box`). The geometry transform happens
+   inside the encoder, so no separate cache is needed.
 4. **Inference**: unchanged — `scripts/test_inference.py` works as soon as the
    config builds the model, because it goes through the same config system.
 
-Aspect-preserving inputs that are not square (e.g. 224×64 strips) can be
-produced with `--out-width/--out-height`; the encoder adapter must then handle
-the non-square geometry (e.g. interpolate position embeddings for ViT).
+See `docs/dinov3-test-adapter.md` for the full integration documentation,
+gated commands, and the remaining license/weight blocker.
 
 ### 7.3 Compatibility limits observed
 
@@ -383,9 +399,11 @@ python scripts/make_submission.py \
     --output cache/submission_official.json
 ```
 
-For a DINOv3 track, replace the cache step with
-`--out-width 224 --out-height 224` and the config with the DINOv3 config once
-the encoder adapter in §7.2 exists.
+For a DINOv3 track, use the **same** 800×81 cache (step A above) and replace
+the config with `configs/exp6_dinov3_convnext_tiny.yaml` (or
+`configs/exp6_dinov3_vits16.yaml`) plus
+`model.dinov3.weights_path=/abs/path/to/weights.pth`. See §7.2 and
+`docs/dinov3-test-adapter.md`.
 
 ---
 

@@ -1,0 +1,125 @@
+# Experiment 6 — DINOv3 ConvNeXt-T dual towers (controlled backbone swap).
+#
+# Controlled comparison against the ResNet-18 baseline of draft PR #11
+# (configs/newmodel_resnet18_infonce_800x81_lr5e4.yaml on branch
+# Nicola17/newmodel-backbone): identical 800x81 isotropic panorama cache,
+# 64x64 map patches, symmetric InfoNCE temperature 0.07, 128-d embedding +
+# BN neck, 400-1000 m hard negatives, seed 42, lr 5e-4 cosine 30 epochs,
+# best-checkpoint selection on val/median_error_m, stride-32 gallery. The only
+# intended change is the feature foundation: ImageNet ResNet-18 -> DINOv3
+# ConvNeXt-T (LVD-1689M). Evidence: the verified literature review
+# (lunar-xview-report.md) shows current top-5 teams all score 0.0 and Argus
+# (0.0), The-Dawgs (0.047) and Vidina disclose DINOv3 ConvNeXt-T / ViT-S/16
+# encoders; Vidina fine-tunes ConvNeXt-T on the challenge data.
+#
+# WEIGHTS / LICENSE (blocker documented, not bypassed): DINOv3 code+weights
+# are under the custom DINOv3 License (github.com/facebookresearch/dinov3/
+# blob/main/LICENSE.md): royalty-free use with attribution, same-license
+# redistribution and restricted-use clauses (no military/nuclear/weapons end
+# uses). Meta gates downloads behind its acceptance form
+# (ai.meta.com/resources/models-and-libraries/dinov3-downloads/); direct
+# dl.fbaipublicfiles.com URLs return 403 AccessDenied (verified 2027-01-02).
+# To run: accept the license, download dinov3_convnext_tiny_pretrain_lvd1689m
+# .pth locally (NOT into this repo), then either set
+#   model.dinov3.weights_path=/absolute/path/to/dinov3_convnext_tiny_....pth
+# or place it where torch.hub can find it. Weights are never committed.
+# The hub repo clone also needs the `termcolor` package (pip install termcolor).
+#
+# INPUT GEOMETRY (initial baseline): panorama 800x81 passes through NATIVE —
+# the DINOv3 ConvNeXt backbone is fully convolutional (verified at 81x800 with
+# the official hub model, pretrained=False), so there is zero geometric
+# distortion; map patches 64x64 -> 224x224 bilinear (square->square, aspect
+# preserved). Ablations (one variable at a time, see docs/dinov3-exp6.md):
+#   model.pano.geometry={mode: "resize", target_hw: [224, 224]}   # square-squash comparison
+#   model.pano.geometry={mode: "resize_pad", target_hw: [96, 800]} # pad-only variant
+#   model.pano.geometry={mode: "tile", tile_hw: [96, 200], max_tile_w: 200}
+#   model.dinov3.frozen=true                                       # frozen feature-smoke
+# On-the-fly full-resolution option (later): point data.pano_dirname at the
+# full-resolution panorama directory with data.pano_downscale=1; the geometry
+# modes adapt to any input size (native needs the fully-conv ConvNeXt).
+#
+# RESOURCES (measured on RTX 4070 12.9 GB, torch 2.14.1+cu130, fp32,
+# forward+backward+AdamW step, pano 81x800 + pos/4 neg patches at 224x224,
+# single tower): batch 4 -> 3.1 GB, batch 8 -> 6.3 GB, batch 16 -> 12.2 GB
+# peak. The second tower adds ~0.5 GB (params+grads+Adam states), so
+# batch_size 8 (~7 GB) leaves headroom on 12 GB; batch 16 does NOT fit.
+# Fallbacks on tight machines: data.batch_size=4 data.num_workers=0.
+# System RAM 16 GB: num_workers 2 with the small 800x81 cache is safe;
+# use num_workers=0 if worker processes push RAM pressure.
+#
+# Run (after the coordinator's execution signal; GPU + RAM check first):
+#   .venv/Scripts/python.exe scripts/train.py \
+#     --config configs/exp6_dinov3_convnext_tiny.yaml \
+#     model.dinov3.weights_path=/absolute/path/to/dinov3_convnext_tiny_pretrain_lvd1689m-21b726bb.pth
+#
+# Gallery-fidelity ablation on the BEST checkpoint (same weights, stride-8 grid):
+#   .venv/Scripts/python.exe scripts/evaluate.py \
+#     --config configs/exp6_dinov3_convnext_tiny.yaml \
+#     --checkpoint checkpoints/exp6-dinov3-convnext-tiny/best-epoch=NN.ckpt \
+#     --device auto eval.gallery_stride_px=8
+#
+# Frozen feature-smoke (no backbone grads, much lower memory):
+#   ... scripts/train.py --config configs/exp6_dinov3_convnext_tiny.yaml \
+#     model.dinov3.frozen=true data.batch_size=16
+
+run:
+  name: "exp6-dinov3-convnext-tiny"
+  tags:
+    experiment: "exp6"
+    comparison_baseline: "newmodel-resnet18-infonce-800x81-lr5e4"
+    backbone: "dinov3_convnext_tiny"
+    pretraining: "dinov3-lvd1689m"
+    panorama_cache: "panoramas_800x81"
+    panorama_geometry: "native-800x81-fully-conv"
+    change_vs_baseline: "dinov3-convnext-t-backbone"
+
+seed: 42
+
+model:
+  backbone: "dinov3_convnext_tiny"
+  pretrained: true
+  imagenet_norm: true
+  bn_neck: true
+  embed_dim: 128
+  dinov3:
+    weights_path: ""   # set to the local .pth after accepting the DINOv3 License (see header)
+    frozen: false      # initial exp6 baseline fine-tunes end-to-end; true = frozen feature-smoke
+  pano:
+    input_hw: [81, 800]
+    geometry: {mode: "native"}
+  patch:
+    input_hw: [64, 64]
+    geometry: {mode: "resize", target_hw: [224, 224]}
+
+loss:
+  type: "infonce"
+  symmetric: true
+  temperature: 0.07
+
+data:
+  pano_dirname: "panoramas_800x81"
+  patch_size: 64
+  batch_size: 8        # measured ~7 GB peak with both towers on RTX 4070 12 GB (see header)
+  num_workers: 2       # fallback 0 on 16 GB RAM systems
+  hard_negatives: 4
+  hard_negative_range_m: [400.0, 1000.0]  # FIXED = ResNet baseline; ring mining is a separate worker's ablation
+
+optimizer:
+  lr: 5.0e-4
+  weight_decay: 1.0e-4
+  scheduler: "cosine"
+
+trainer:
+  accelerator: "auto"
+  max_epochs: 30
+  precision: "32-true"
+  checkpoint_monitor: "val/median_error_m"
+  checkpoint_mode: "min"
+  # ema_decay: 0.0  # inherited from default.yaml; optional per-run override
+
+eval:
+  run_after_training: true
+  gallery_stride_px: 32  # keep the baseline grid; stride-8 ablation via scripts/evaluate.py
+
+logging:
+  artifact_every_n_epochs: 2
