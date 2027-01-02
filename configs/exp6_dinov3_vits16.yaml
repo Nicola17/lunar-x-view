@@ -4,43 +4,42 @@
 # data, loss, negatives, optimizer, schedule, eval); only the backbone family
 # changes to DINOv3 ViT-S/16 (21.6M params, 384-d descriptor, RoPE positional
 # embeddings computed from the actual H, W — verified with the official hub
-# model at 81x800 / 96x800 / 224x224, pretrained=False). Argus (score 0.0)
-# discloses ViT-S/16 among its DINOv3 encoders.
+# model at 81x800 / 96x800 / 224x224, pretrained=False).
+#
+# CONFOUNDS vs the executed ResNet baseline d066103 (documented, not hidden):
+#   - data.batch_size 32 -> 16: memory-driven necessity (~8.7 GB vs ~32 GB
+#     peak with both towers on RTX 4070 12 GB). InfoNCE loss depends on
+#     in-batch negatives, so batch 16 has fewer in-batch negatives than
+#     batch 32. This is a REAL confound and must be reported with results.
+#   - data.num_workers: 0 (matches the executed baseline exactly).
 #
 # WEIGHTS / LICENSE: same DINOv3 License gate as the ConvNeXt config — accept
-# at ai.meta.com/resources/models-and-libraries/dinov3-downloads/, download
+# at ai.meta.com/resources/models-and-libraries/dinov3-downloads(), download
 # dinov3_vits16_pretrain_lvd1689m-08c60483.pth locally (NOT into this repo),
-# pass model.dinov3.weights_path=/absolute/path/to/....pth. Direct
-# dl.fbaipublicfiles.com URLs return 403 AccessDenied (verified 2027-01-02);
-# do not bypass. Hub clone needs `pip install termcolor`.
+# pass model.dinov3.weights_path=/absolute/path/to/....pth. Weights are NEVER
+# committed. termcolor via isolated PYTHONPATH=cache/pydeps.
 #
 # INPUT GEOMETRY (initial baseline for this variant): panorama 800x81 ->
 # resize_pad to 96x800 — aspect-preserving fit is scale 1.0 (no resample),
 # so this ONLY pads the height 81 -> 96 (both divisible by the patch size 16)
-# with ImageNet-mean color; zero geometric distortion, explicit about the
-# padding the ViT patch embed would otherwise apply implicitly. Map patches
-# 64x64 -> 224x224 bilinear (square->square). Ablations: square-squash
-# pano (mode resize target_hw [224,224]), tiling, frozen backbone — same
-# overrides as the ConvNeXt config.
+# with ImageNet-mean color; zero geometric distortion. Map patches
+# 64x64 -> 224x224 bilinear (square->square).
 #
 # RESOURCES (measured on RTX 4070 12.9 GB, torch 2.14.1+cu130, fp32,
 # forward+backward+AdamW step, pano 96x800 + pos/4 neg patches at 224x224,
 # single tower): batch 8 -> 4.1 GB, batch 16 -> 8.3 GB, batch 32 -> 16.2 GB
 # (OOM) peak. Second tower adds ~0.4 GB, so batch_size 16 (~8.7 GB) fits
-# 12 GB with headroom; batch 32 does NOT. Fallbacks: data.batch_size=8
-# data.num_workers=0. System RAM 16 GB: num_workers 2 is safe with the
-# 800x81 cache; use 0 under RAM pressure.
+# 12 GB with headroom; batch 32 does NOT.
 #
-# Run (after the coordinator's execution signal; GPU + RAM check first):
-#   .venv/Scripts/python.exe scripts/train.py \
-#     --config configs/exp6_dinov3_vits16.yaml \
-#     model.dinov3.weights_path=/absolute/path/to/dinov3_vits16_pretrain_lvd1689m-08c60483.pth
-#
-# Gallery-fidelity ablation on the BEST checkpoint (stride-8 grid):
-#   .venv/Scripts/python.exe scripts/evaluate.py \
-#     --config configs/exp6_dinov3_vits16.yaml \
-#     --checkpoint checkpoints/exp6-dinov3-vits16/best-epoch=NN.ckpt \
-#     --device auto eval.gallery_stride_px=8
+# Run (after the coordinator's execution signal; ALL commands through the
+# external RAM guard — see docs/dinov3-exp6.md §10 for copy-ready commands):
+#   PY=C:/Users/nicol/lunar-x-view/solution/.venv/Scripts/python.exe
+#   GUARD=C:/Users/nicol/orca/workspaces/solution/alternative-approaches/scripts/ram_guard.py
+#   export PYTHONPATH=C:/Users/nicol/orca/workspaces/solution/full-panorama-challenge/cache/pydeps
+#   "$PY" "$GUARD" --min-launch-gb 6 --min-stop-gb 1 --poll-interval-s 5 -- \
+#     "$PY" scripts/train.py --config configs/exp6_dinov3_vits16.yaml \
+#     model.dinov3.weights_path=/absolute/path/to/dinov3_vits16_pretrain_lvd1689m-08c60483.pth \
+#     data.num_workers=0
 
 run:
   name: "exp6-dinov3-vits16"
@@ -80,7 +79,7 @@ data:
   pano_dirname: "panoramas_800x81"
   patch_size: 64
   batch_size: 16       # measured ~8.7 GB peak with both towers on RTX 4070 12 GB (see header)
-  num_workers: 2       # fallback 0 on 16 GB RAM systems
+  num_workers: 0       # matches executed baseline d066103 exactly
   hard_negatives: 4
   hard_negative_range_m: [400.0, 1000.0]  # FIXED = ResNet baseline; ring mining is a separate worker's ablation
 
