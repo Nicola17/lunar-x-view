@@ -28,7 +28,7 @@ from torch import nn
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from ema import EMACallback, ModelEMA  # noqa: E402
+from ema import EMACallback, ModelEMA, load_shadow_into_model  # noqa: E402
 
 
 class ModelEMATest(unittest.TestCase):
@@ -227,6 +227,93 @@ class EMALightningIntegrationTest(unittest.TestCase):
             # best epoch = 1 (val/metric 0.97 < 0.9833): online w=1.04, shadow 0.97
             self.assertAlmostEqual(float(ckpt["state_dict"]["w"]), 1.04, places=4)
             self.assertAlmostEqual(float(ckpt["ema"]["shadow"]["w"]), 0.97, places=5)
+
+
+class NonPersistentBufferTest(unittest.TestCase):
+    """Regression: the real encoders register input_mean/input_std with
+    persistent=False (ImageNet normalization constants). ModelEMA tracks them
+    via named_buffers(), so the shadow contains keys ABSENT from
+    model.state_dict() and a plain load_state_dict(strict=True) crashes with
+    "Unexpected key(s)" — this broke the first EMA training run at the
+    epoch-0 validation swap. load_shadow_into_model must strict-load the
+    persistent keys and direct-copy the non-persistent buffers."""
+
+    def _make_model(self):
+        class ToyEncoder(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.fc = nn.Linear(4, 2)
+                self.register_buffer("input_mean", torch.zeros(1, 3, 1, 1),
+                                     persistent=False)
+                self.register_buffer("input_std", torch.ones(1, 3, 1, 1),
+                                     persistent=False)
+
+            def forward(self, x):
+                return self.fc(x)
+
+        return ToyEncoder()
+
+    def test_shadow_contains_nonpersistent_keys(self):
+        model = self._make_model()
+        ema = ModelEMA(model, decay=0.9)
+        shadow = ema._shadow_state_dict()
+        self.assertIn("input_mean", shadow)
+        self.assertNotIn("input_mean", model.state_dict())
+
+    def test_copy_to_with_nonpersistent_buffers(self):
+        model = self._make_model()
+        ema = ModelEMA(model, decay=0.5)
+        with torch.no_grad():
+            model.fc.weight.add_(1.0)
+            model.input_mean.fill_(7.0)  # non-persistent buffer changed online
+        ema.update(model)
+        with torch.no_grad():  # perturb online weights, then swap shadow in
+            model.fc.weight.zero_()
+            model.input_mean.zero_()
+        ema.copy_to(model)
+        self.assertTrue(torch.allclose(model.fc.weight, ema._params["fc.weight"]))
+        self.assertTrue(torch.allclose(model.input_mean, ema._buffers["input_mean"]))
+        self.assertEqual(float(model.input_mean.flatten()[0]), 7.0)
+
+    def test_load_shadow_missing_persistent_key_raises(self):
+        model = self._make_model()
+        ema = ModelEMA(model, decay=0.9)
+        shadow = ema._shadow_state_dict()
+        del shadow["fc.weight"]
+        with self.assertRaises(RuntimeError):
+            load_shadow_into_model(model, shadow)
+
+    def test_load_model_from_checkpoint_use_ema_with_nonpersistent(self):
+        from evaluate import load_model_from_checkpoint
+        model = self._make_model()
+        ema = ModelEMA(model, decay=0.9)
+        with torch.no_grad():
+            model.fc.weight.add_(3.0)
+        ema.update(model)
+        state = {"state_dict": model.state_dict(), "ema": ema.state_dict()}
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "toy.ckpt"
+            torch.save(state, path)
+            fresh = self._make_model()
+            load_model_from_checkpoint(fresh, str(path), device="cpu", use_ema=True)
+            self.assertTrue(torch.allclose(fresh.fc.weight,
+                                           ema._params["fc.weight"]))
+
+    def test_real_crossview_module_ema_swap(self):
+        """Integration guard on the REAL model: CrossViewTripletModule has
+        non-persistent input_mean/input_std buffers in both encoders."""
+        from config import load_config
+        from triplet_module import CrossViewTripletModule
+        cfg = load_config([str(REPO_ROOT / "configs" / "default.yaml"),
+                           str(REPO_ROOT / "configs" /
+                              "newmodel_resnet18_infonce_800x81_lr5e4.yaml")],
+                          ["model.pretrained=false"])
+        model = CrossViewTripletModule(cfg)
+        ema = ModelEMA(model, decay=0.999)
+        ema.update(model)
+        ema.copy_to(model)  # must not raise
+        for name, p in model.named_parameters():
+            self.assertTrue(torch.allclose(p, ema._params[name]), name)
 
 
 if __name__ == "__main__":

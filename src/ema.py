@@ -29,6 +29,30 @@ import torch
 import lightning.pytorch as pl
 
 
+@torch.no_grad()
+def load_shadow_into_model(model, shadow):
+    """Load an EMA shadow state dict into ``model`` in-place.
+
+    The shadow tracks every named buffer, including NON-persistent ones
+    (e.g. the encoders' ``input_mean``/``input_std`` normalization constants,
+    registered with ``persistent=False``), which are absent from
+    ``model.state_dict()``; a plain ``load_state_dict(strict=True)`` rejects
+    them as unexpected keys. Persistent keys (parameters + persistent
+    buffers) are loaded with ``strict=True`` — a shadow missing any of them
+    still raises — and non-persistent buffers are copied directly by name
+    when present in the shadow.
+    """
+    own_keys = set(model.state_dict().keys())
+    persistent = {k: v for k, v in shadow.items() if k in own_keys}
+    missing = own_keys - set(persistent)
+    if missing:
+        raise RuntimeError(f"EMA shadow is missing model keys: {sorted(missing)}")
+    model.load_state_dict(persistent, strict=True)
+    for name, buf in model.named_buffers():
+        if name not in own_keys and name in shadow:
+            buf.copy_(shadow[name].to(buf.device))
+
+
 class ModelEMA:
     """Shadow copy of a module's parameters (EMA) and buffers (direct copy)."""
 
@@ -54,7 +78,7 @@ class ModelEMA:
     @torch.no_grad()
     def copy_to(self, model):
         """Load the shadow weights into ``model`` (in-place, device-safe)."""
-        model.load_state_dict(self._shadow_state_dict(), strict=True)
+        load_shadow_into_model(model, self._shadow_state_dict())
 
     def state_dict(self):
         """Checkpointable state: decay + CPU shadow tensors."""

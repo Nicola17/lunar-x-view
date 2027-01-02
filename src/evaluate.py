@@ -27,6 +27,7 @@ from torch.utils.data import DataLoader
 
 from localization import MapGallery, knn_localize, localization_metrics
 from triplet_module import health_metrics, retrieval_metrics
+from ema import load_shadow_into_model
 
 
 def resolve_device(flag="cpu"):
@@ -73,7 +74,9 @@ def load_model_from_checkpoint(model, ckpt_path, device="cpu", use_ema=False):
             raise KeyError(
                 f"EMA weights requested but {ckpt_path} contains no EMA shadow; "
                 "train with trainer.ema_decay>0 or drop --ema")
-        model.load_state_dict(state["ema"]["shadow"], strict=True)
+        # The shadow also tracks non-persistent buffers (encoder input_mean/
+        # input_std), which a plain strict load rejects as unexpected keys.
+        load_shadow_into_model(model, state["ema"]["shadow"])
     else:
         model.load_state_dict(state["state_dict"], strict=True)
     model.to(device)
