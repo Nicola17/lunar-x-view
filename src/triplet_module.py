@@ -42,6 +42,7 @@ import torch.nn.functional as F
 import lightning.pytorch as pl
 from lightning.pytorch.utilities.rank_zero import rank_zero_warn
 
+from dinov3_encoder import DinoV3Encoder
 from encoders import ConvEncoder, ResNetEncoder, VAEEncoder
 
 
@@ -58,8 +59,24 @@ def _build_view_encoder(model_cfg, view_cfg, bn_neck: bool, in_ch: int):
             arch=backbone, in_ch=in_ch, embed_dim=int(model_cfg.embed_dim),
             pretrained=bool(model_cfg.get("pretrained", False)), bn_neck=bn_neck,
             imagenet_norm=bool(model_cfg.get("imagenet_norm", True)))
+    if backbone in DinoV3Encoder.ARCHITECTURES:
+        # DINOv3 foundation backbones (docs/dinov3-exp6.md). Shared settings
+        # live under model.dinov3; the per-view input geometry under
+        # model.pano.geometry / model.patch.geometry is applied INSIDE the
+        # encoder so training, validation and gallery encoding all match.
+        d = model_cfg.get("dinov3", {}) or {}
+        return DinoV3Encoder(
+            arch=backbone, in_ch=in_ch, embed_dim=int(model_cfg.embed_dim),
+            pretrained=bool(model_cfg.get("pretrained", False)),
+            weights_path=str(d.get("weights_path", "") or ""),
+            frozen=bool(d.get("frozen", False)),
+            bn_neck=bn_neck,
+            imagenet_norm=bool(model_cfg.get("imagenet_norm", True)),
+            geometry=view_cfg.get("geometry", None),
+            hub_repo=str(d.get("hub_repo", "") or "") or None)
     raise ValueError(
-        f"unknown model.backbone {backbone!r}; expected conv|resnet18|resnet34")
+        f"unknown model.backbone {backbone!r}; expected conv|resnet18|resnet34|"
+        f"{'|'.join(DinoV3Encoder.ARCHITECTURES)}")
 
 
 def _participation_ratio(z: torch.Tensor) -> float:
