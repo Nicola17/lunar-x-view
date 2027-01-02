@@ -1,0 +1,87 @@
+# New-backbone experiment — exp5 architecture at lower LR + longer schedule.
+#
+# Controlled comparison against exp5 (configs/exp5_resnet18_infonce_800x81.yaml):
+# identical pretrained ResNet-18 towers, InfoNCE, 800x81 isotropic panoramas,
+# 64x64 map patches, batch/hard negatives, seed and stride-32 gallery. Only
+# two things change:
+#   1. optimizer.lr 1.0e-3 -> 5.0e-4 (exp4/exp5 pair metrics saturated near
+#      0.99 while the official gallery metric lagged — see the
+#      alternative-approaches reassessment, draft PR #10; a lower LR with a
+#      longer cosine schedule is the mitigation for overfit/unstable late
+#      training, together with best-checkpoint model selection)
+#   2. trainer.max_epochs 20 -> 30 (cosine schedule stretched accordingly)
+#
+# Model selection uses the BEST checkpoint (monitored val/median_error_m)
+# evaluated with the full gallery workflow — scripts/train.py now runs the
+# post-training gallery evaluation on the best checkpoint, not the final
+# weights. scripts/evaluate.py gained --device (GPU gallery encoding) and
+# --ema (evaluate EMA shadow weights when trainer.ema_decay > 0 was used).
+#
+# Run (after the coordinator's execution signal; GPU + RAM check first):
+#   .venv/Scripts/python.exe scripts/train.py \
+#     --config configs/newmodel_resnet18_infonce_800x81_lr5e4.yaml
+#
+# Gallery-fidelity ablation on the best checkpoint (same weights, new grid):
+#   .venv/Scripts/python.exe scripts/evaluate.py \
+#     --config configs/newmodel_resnet18_infonce_800x81_lr5e4.yaml \
+#     --checkpoint checkpoints/newmodel-resnet18-infonce-800x81-lr5e4/best-epoch=NN.ckpt \
+#     --device auto eval.gallery_stride_px=8
+#
+# Optional EMA (disabled in this config to keep the exp5 comparison
+# controlled; enable per-run with trainer.ema_decay=0.999 and evaluate with
+# --ema): python scripts/train.py --config <this> trainer.ema_decay=0.999
+
+run:
+  name: "newmodel-resnet18-infonce-800x81-lr5e4"
+  tags:
+    experiment: "newmodel-backbone"
+    comparison_baseline: "exp5-resnet18-infonce-800x81"
+    backbone: "resnet18"
+    pretraining: "imagenet1k-v1"
+    panorama_cache: "panoramas_800x81"
+    panorama_geometry: "isotropic-0.45deg-per-pixel"
+    change_vs_baseline: "lr-5e-4-and-30-epochs"
+
+seed: 42
+
+model:
+  backbone: "resnet18"
+  pretrained: true
+  imagenet_norm: true
+  bn_neck: true
+  embed_dim: 128
+  pano:
+    input_hw: [81, 800]  # documentation/VAE shape; ResNet itself is fully convolutional
+
+loss:
+  type: "infonce"
+  symmetric: true
+  temperature: 0.07
+
+data:
+  pano_dirname: "panoramas_800x81"
+  patch_size: 64
+  batch_size: 32
+  num_workers: 2
+  hard_negatives: 4
+  hard_negative_range_m: [400.0, 1000.0]
+
+optimizer:
+  lr: 5.0e-4
+  weight_decay: 1.0e-4
+  scheduler: "cosine"
+
+trainer:
+  accelerator: "auto"
+  max_epochs: 30
+  precision: "32-true"
+  checkpoint_monitor: "val/median_error_m"
+  checkpoint_mode: "min"
+  # ema_decay: 0.0  # inherited from default.yaml (EMA off; see header)
+
+eval:
+  run_after_training: true
+  gallery_stride_px: 32  # keep exp5's grid for the controlled comparison
+
+logging:
+  artifact_every_n_epochs: 2
