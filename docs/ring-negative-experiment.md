@@ -343,7 +343,7 @@ Baseline values below are from the **executed** newmodel-backbone run
 |---|---|---|---|
 | `loc/soft_frac_within_100m` (stride-32) | 0.0031 | **>2× improvement** (>0.0062) | Success |
 | `loc/top1_frac_within_100m` (stride-32) | 0.0214 | **>2× improvement** (>0.0428) | Success |
-| `loc/soft_median_error_m` (stride-32) | 2126.1 m | **>30% reduction** (<1488 m) | Success |
+| `loc/soft_median_error_m` (stride-32) | 2126.056 m | **>30% reduction** (<1488.24 m = 0.7 × 2126.056) | Success |
 | `loc/top1_median_error_m` (stride-32) | 2342.7 m | **>30% reduction** (<1640 m) | Success |
 | Official mean penalty (stride-32, soft) | 0.99950 | **<0.995** (substantial, not marginal) | Success |
 | Official mean penalty (stride-8, soft) | 0.99974 | **<0.995** | Strong success |
