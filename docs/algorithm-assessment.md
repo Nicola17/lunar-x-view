@@ -287,7 +287,7 @@ main process. Set `num_workers: 4–8` for GPU training.
 |---|---|
 | **lobarrel/lunar-x-view** (GitHub) | Complete pipeline: dual DeiT-S encoders, InfoNCE, dense grid + soft top-k, geographic validation |
 | **Kelvins discussion #121** | ResNet-34 pano + ResNet-18 tiles, dense grid + soft top-k centroid readout |
-| **Leaderboard (Dec 2026)** | Top scores ~55–177 (subset scoring); ~4,930–4,988 / 10,000 under 100 m |
+| **Leaderboard (Dec 2026)** | ~~Top scores ~55–177 (subset scoring); ~4,930–4,988 / 10,000 under 100 m~~ **STALE — corrected 2027-01-02:** current top-5 all score **0.0** (star, Argus, devtofu, ATLAS, iLunatici; The-Dawgs 0.047), i.e. every public pano within 5 m. See docs/project-notes.md §14 and docs/dinov3-exp6.md §1 |
 
 ### 4.4 Key takeaways from literature
 

@@ -486,7 +486,10 @@ Create `docs/experiment-log.md` and update after each experiment:
 | Official score mean (val) | < 0.5 | < 0.2 | < 0.1 |
 
 **Note:** Val is spatially-blocked (simulates cross-area). Test performance will likely be lower.
-The leaderboard top score is ~55-177 (subset scoring). Aim to be competitive.
+~~The leaderboard top score is ~55-177 (subset scoring). Aim to be competitive.~~
+**STALE (corrected 2027-01-02):** the current top-5 all score **0.0** (every public pano
+within 5 m; The-Dawgs 0.047) — see docs/project-notes.md §14 and docs/dinov3-exp6.md §1.
+The ~55-177 figures date from Dec 2026, before the leaderboard saturated.
 
 ---
 

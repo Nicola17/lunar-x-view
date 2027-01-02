@@ -30,3 +30,12 @@ scipy>=1.10.0
 # Optional: experiment tracking
 # wandb>=0.15.0
 # tensorboard>=2.13.0
+
+# DINOv3 backbones (configs/exp6_dinov3_*.yaml, docs/dinov3-exp6.md):
+# no PyPI package — the model code arrives via torch.hub.load(
+# "facebookresearch/dinov3", ...) which clones the official GitHub repo.
+# That clone imports `termcolor` (dinov3.logging), so the running venv needs:
+# termcolor>=2.4
+# Pretrained weights are NOT pip-installable: they are gated behind Meta's
+# DINOv3 License acceptance form (see docs/dinov3-exp6.md §2) and must be
+# passed as a local path via model.dinov3.weights_path. Never commit weights.
