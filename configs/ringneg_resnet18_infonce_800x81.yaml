@@ -5,15 +5,23 @@
 # (Sample4Geo-style) samples negatives at multiple distance scales to teach
 # fine-grained position discrimination.
 #
-# BASELINE ANCHOR (executed 2027-01-02 on Nicola17/newmodel-backbone @ f78f9f5):
+# BASELINE ANCHOR (executed 2027-01-02 on Nicola17/newmodel-backbone, trained
+# @ 6ef3449f0efd9e537347682c3e2727f0ec2525cb — the run's MLFlow
+# mlflow.source.git.commit tag; f78f9f5 is the later results-document commit):
 #   MLFlow run d066103badfd44ef9d4b729b7d25c4fb (newmodel-resnet18-infonce-800x81-lr5e4)
 #   Best checkpoint: best-epoch=11.ckpt (val/median_error_m = 781.28 m, global_step 3456)
 #   Baseline used data.num_workers=0 (RAM safety override); batch_size=32 and all
 #   other model/optimizer values unchanged. This config matches: num_workers=0 is
 #   set below (NOT a model hyperparameter — a runtime/RAM-safety override that
 #   MUST match the baseline for a controlled comparison).
-#   Seed-123 confirmation split has NOT been run for the baseline; it must be
-#   included before any strong claims (see docs/ring-negative-experiment.md §7.3).
+#   Baseline seed-123 confirmation is COMPLETE (Part A) and serves as the
+#   comparison reference: docs/newmodel-ema-confirmation-results.md,
+#   alternative-approaches/cache/newmodel_frozen_{val,confirmation}.npz, and
+#   cache/pr10/readout_baselines_newmodel.json key newmodel_conf.
+#   RING confirmation is still required, and known-reference
+#   re-extraction/reproduction under this workspace must pass before any
+#   comparison (see docs/ring-negative-experiment.md §7.3 and
+#   docs/ring-negative-execution-preflight.md). Never retrain with seed=123.
 #
 # SAFETY GEOMETRY (exact 2D analysis; see docs/ring-negative-experiment.md §3
 # and tests/test_ring_geometry.py — an earlier version of this config claimed

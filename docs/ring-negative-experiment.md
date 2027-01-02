@@ -42,7 +42,9 @@ mining) is the binding constraint.
 ## 2. Baseline vs Ablation (One-Variable)
 
 The baseline is the **executed** newmodel-backbone run (draft PR #11, branch
-`Nicola17/newmodel-backbone` @ `f78f9f5`):
+`Nicola17/newmodel-backbone`, trained @ `6ef3449f0efd9e537347682c3e2727f0ec2525cb`
+— the run's MLFlow `mlflow.source.git.commit` tag; `f78f9f5` is the later
+results-document commit):
 
 | item | value |
 |---|---|
@@ -359,8 +361,10 @@ representations.
 **Baseline anchor (already executed):** the newmodel-backbone baseline
 (MLFlow run `d066103badfd44ef9d4b729b7d25c4fb`, best checkpoint
 `best-epoch=11.ckpt`, val/median_error_m = 781.28 m) was trained on branch
-`Nicola17/newmodel-backbone` @ `f78f9f5` with `data.num_workers=0`. Its
-results are in `docs/newmodel-backbone-results.md` on that branch. The ring
+`Nicola17/newmodel-backbone` @ `6ef3449f0efd9e537347682c3e2727f0ec2525cb`
+(the run's MLFlow `mlflow.source.git.commit` tag) with `data.num_workers=0`.
+Its results are in `docs/newmodel-backbone-results.md` on that branch
+(results-document commit `f78f9f5`). The ring
 ablation compares directly against this executed run — no need to re-train
 the baseline unless a same-worktree reproduction is desired (command in §8).
 
@@ -370,11 +374,28 @@ the baseline unless a same-worktree reproduction is desired (command in §8).
 4. Compare on val split (seed 42) and confirmation split (seed 123)
 5. Decision metric: official mean penalty on gallery localization
 
-**⚠ Seed-123 confirmation NOT yet run:** the executed baseline has only been
-evaluated on the val split (seed 42). The seed-123 confirmation split
-must be run for BOTH the baseline and the ring ablation before any strong
-claims are made. The only confirmation-split tooling is the PR #10
-frozen-embedding read-out analysis on branch `Nicola17/alternative-approaches`.
+**Baseline seed-123 confirmation EXISTS (completed Part A) — ring confirmation
+still required:** the executed baseline's seed-123 confirmation split has
+been run and documented in `docs/newmodel-ema-confirmation-results.md`
+(Part A), with frozen-embedding artifacts
+`alternative-approaches/cache/newmodel_frozen_{val,confirmation}.npz`
+(seed-123 confirmation: 1187 queries, 0 overlap with the val split) and fixed
+read-out references in
+`alternative-approaches/cache/pr10/readout_baselines_newmodel.json`
+(key `newmodel_conf`; val-split reference in key `newmodel_val`). These serve
+as the comparison reference for the ring ablation. **The ring model's own
+seed-123 confirmation has NOT been run** and is required before any strong
+claims are made. Before the existing baseline confirmation is reused as the
+reference, the known-reference safeguard must pass: re-extract the baseline
+`best-epoch=11.ckpt` under THIS ring workspace's code and require the
+resulting npz files to match `newmodel_frozen_{val,confirmation}.npz` and the
+read-outs to reproduce `readout_baselines_newmodel.json` (guarded command
+sequence in `docs/ring-negative-execution-preflight.md`). The
+confirmation-split tooling is the PR #10 frozen-embedding read-out analysis
+materialized in this workspace's gitignored `cache/pr10/` (sourced from
+branch `Nicola17/alternative-approaches`); never retrain with seed=123 —
+confirmation evaluates the existing BEST checkpoint via frozen-embedding
+extraction.
 
 ---
 
