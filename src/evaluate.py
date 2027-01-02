@@ -29,6 +29,58 @@ from localization import MapGallery, knn_localize, localization_metrics
 from triplet_module import health_metrics, retrieval_metrics
 
 
+def resolve_device(flag="cpu"):
+    """Map a device flag (``auto|cpu|cuda|mps``) to a validated torch.device.
+
+    ``auto`` picks CUDA when available, else MPS, else CPU. Requesting a
+    device that is not available raises a clear error instead of silently
+    falling back.
+    """
+    flag = str(flag or "cpu").lower()
+    if flag == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        mps = getattr(torch.backends, "mps", None)
+        if mps is not None and mps.is_available():
+            return torch.device("mps")
+        return torch.device("cpu")
+    if flag == "cpu":
+        return torch.device("cpu")
+    if flag == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("device 'cuda' requested but CUDA is not available")
+        return torch.device("cuda")
+    if flag == "mps":
+        mps = getattr(torch.backends, "mps", None)
+        if mps is None or not mps.is_available():
+            raise RuntimeError("device 'mps' requested but MPS is not available")
+        return torch.device("mps")
+    raise ValueError(f"unknown device {flag!r}; expected auto|cpu|cuda|mps")
+
+
+def load_model_from_checkpoint(model, ckpt_path, device="cpu", use_ema=False):
+    """Load a training checkpoint into ``model`` and move it to ``device``.
+
+    With ``use_ema=True`` the EMA shadow weights (``checkpoint["ema"]``, written
+    by ``EMACallback`` when training used ``trainer.ema_decay > 0``) are loaded
+    instead of the online ``state_dict`` — exactly the weights the validation
+    metrics and best-checkpoint selection saw. Returns the raw checkpoint dict.
+    """
+    device = torch.device(device)
+    state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    if use_ema:
+        if not isinstance(state, dict) or "ema" not in state or "shadow" not in state["ema"]:
+            raise KeyError(
+                f"EMA weights requested but {ckpt_path} contains no EMA shadow; "
+                "train with trainer.ema_decay>0 or drop --ema")
+        model.load_state_dict(state["ema"]["shadow"], strict=True)
+    else:
+        model.load_state_dict(state["state_dict"], strict=True)
+    model.to(device)
+    model.eval()
+    return state
+
+
 @torch.no_grad()
 def encode_queries(model, dataset, batch_size=64, max_samples=0, device="cpu"):
     """Encode a pair dataset's panoramas (+ their patches) for evaluation.
