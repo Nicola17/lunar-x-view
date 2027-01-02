@@ -21,7 +21,58 @@ guard (never tripped). Read-only inputs: checkpoint, training config,
 full-resolution TRAIN panoramas (Synology), resolved project data root
 (verified 800x81 cache, map, labels). Live checkouts untouched.
 
+---
+
+## ADDENDUM (2027-01-02) — independent PREPARATION ACCEPTANCE on draft PR #18; the original GO wording below is SUPERSEDED
+
+**Read this first.** The original smoke's technical measurements remain
+valid, but its execution-readiness wording is superseded by later independent
+reviews. A new reader must not mistake the original smoke for launch
+readiness.
+
+- **Original technical measurements remain valid:** strict checkpoint load
+  (252 keys, 0 missing/unexpected, bit-identical overwrite verification),
+  8/8 cache byte/pixel equivalence vs the verified 800x81 cache,
+  deterministic finite (1, 128) encoding at both resolutions, and the
+  measured CPU cost (~3.0x for 4x pixels) all stand as reported in §2-§5.
+- **Superseded conclusions:** the original execution-target and
+  gate-implementability conclusions are superseded by independent reviews.
+  **`dinov3-test-adapter` is NOT the execution target.**
+- **Execution target now:** `newmodel-1600x162-fixes` on draft PR #18
+  (https://github.com/Nicola17/lunar-x-view/pull/18) at `f6e41c3`, derived
+  from `Nicola17/newmodel-backbone` @ `72f284d`. Execution doc:
+  https://github.com/Nicola17/lunar-x-view/blob/newmodel-1600x162-fixes/docs/newmodel-1600x162-execution.md
+- **Independent evidence:** all seven original findings, the protocol
+  corrections (A-E), and both final safety corrections (representative
+  full-training-step Gate-1 smoke; RAM-guard POSIX process-group isolation)
+  have independent PASS/ACCEPT evidence. The latest independent run passed
+  230 CPU tests (50+72+108), preflight, and materialization checks
+  (round-2 acceptance review, verdict ACCEPT, 2027-01-02).
+- **PREPARATION ACCEPTANCE ONLY — not launch authorization.** Owner
+  training-slot/RAM approval, actual Gate-1 GPU execution, the full 1600x162
+  cache build, BEST-checkpoint val plus genuine seed-123 spatial-holdout
+  confirmation, and leaderboard/submission review remain separate gates.
+  **No 1600 training run or full cache exists.** The existing submission
+  HOLD is unchanged. The pre-registered config referenced in §6 remains
+  owner-gated and NOT authorized to run.
+
+The original report body below is preserved unchanged as historical
+evidence; no accuracy or leaderboard readiness is claimed anywhere in this
+document.
+
+---
+
 ## 1. Verdict
+
+> **SUPERSEDED WORDING — historical record only.** The verdict below is the
+> original smoke-time assessment. Its technical measurements remain valid,
+> but its execution-target and gate-implementability conclusions are
+> superseded by the addendum above: `dinov3-test-adapter` is NOT the
+> execution target (now `newmodel-1600x162-fixes`, draft PR #18 @ `f6e41c3`),
+> and this smoke is NOT launch readiness — PREPARATION ACCEPTANCE ONLY, with
+> owner authorization, Gate-1 GPU execution, full cache build, BEST-checkpoint
+> val + seed-123 holdout confirmation, and leaderboard/submission review
+> still separate gates. The submission HOLD is unchanged.
 
 **GO for coordinator review of the 1600x162 training preparation.** The
 existing checkpoint strict-loads with full overwrite verification, encodes
