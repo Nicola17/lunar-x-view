@@ -37,8 +37,12 @@ full_panorama_eval:
   # Read-only source checkout (checkpoints, configs, src)
   source_repo: "C:/Users/nicol/lunar-x-view/solution"
 
-  # Data root ("" = auto-detect via LUNAR_XVIEW_DATA_ROOT / repo parent / data symlink)
-  data_root: ""
+  # Data root: Synology Drive location with full-resolution extracted data.
+  # Contains train_extracted/train/{panoramas (6965x706, 10808 files),
+  # panoramas_200x81 (10808), panoramas_800x81 (10808, via junction),
+  # labels.csv, map/} and test_extracted/test/{panoramas (6965x706, 10000
+  # files, no labels), map/}.
+  data_root: "C:/Users/nicol/Synology/SynologyDrive/development/lunar-x-view"
 
   # Artifact output directory (gitignored cache/)
   cache_dir: "cache/full-panorama-eval"

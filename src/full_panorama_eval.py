@@ -10,9 +10,11 @@ Evaluation matrix axes
 1. **Input resolution** (panorama cache):
    - ``200x81``  : anisotropic 4:1 subsample (1.8°/px horizontal, 0.45°/px vertical)
    - ``800x81``  : isotropic ~8.7x reduction (0.45°/px both axes, 4x horizontal detail)
-   - ``full``    : native 6965x706 (0.0517°/px) — **not available in this
-     environment** (train.zip not extracted); the harness records this as a
-     blocked cell rather than silently skipping it.
+   - ``full``    : native 6965x706 (0.0517°/px) — **available** at the Synology
+     data root (10,808 train + 10,000 test files, verified 2027-01-02).
+     Existing checkpoints require fixed input sizes and cannot consume full-res
+     directly; the full-res originals serve as ground truth for cache
+     validation and as source material for generating new caches.
 
 2. **Gallery stride** (map-patch grid spacing):
    - ``32 px`` (160 m) : current default, 5,856 positions over the train map

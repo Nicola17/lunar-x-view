@@ -248,30 +248,58 @@ class TestReportFormatting(unittest.TestCase):
         self.assertIn("ERROR", report)
 
 
-class TestFullResolutionBlocker(unittest.TestCase):
-    """Document that full-resolution panoramas are NOT available."""
+class TestFullResolutionAvailability(unittest.TestCase):
+    """Verify full-resolution panoramas are available at the Synology data root."""
 
-    @unittest.skipUnless(SOURCE_REPO.is_dir(), "source checkout not available")
-    def test_full_res_panoramas_missing(self):
-        """The train_extracted/train/panoramas/ directory is empty (0 files).
+    # Data root with full-resolution extracted data (verified 2027-01-02)
+    DATA_ROOT = Path("C:/Users/nicol/Synology/SynologyDrive/development/lunar-x-view")
 
-        Only the 200x81 and 800x81 subsampled caches exist. The full-resolution
-        6965x706 originals require extracting train.zip, which has not been done
-        in this environment. This is a known blocker for the 'full' resolution
-        cell of the evaluation matrix.
+    @unittest.skipUnless(DATA_ROOT.is_dir(), "Synology data root not available")
+    def test_full_res_train_panoramas_available(self):
+        """Full-resolution 6965x706 train panoramas are extracted and available.
+
+        Verified 2027-01-02: 10,808 files at
+        C:/Users/nicol/Synology/SynologyDrive/development/lunar-x-view/
+        train_extracted/train/panoramas/, each 6965x706 px.
         """
-        data_root = SOURCE_REPO.parent
-        full_pano_dir = data_root / "train_extracted" / "train" / "panoramas"
-        if full_pano_dir.is_dir():
-            n_files = len(list(full_pano_dir.glob("*.png")))
-            # Either empty (not extracted) or full (10808 files)
-            self.assertIn(n_files, (0, 10808),
-                          f"unexpected pano count: {n_files}")
-            if n_files == 0:
-                # Document the blocker
-                self.assertEqual(n_files, 0,
-                                 "full-resolution panoramas not extracted — "
-                                 "'full' resolution matrix cell is blocked")
+        full_pano_dir = self.DATA_ROOT / "train_extracted" / "train" / "panoramas"
+        self.assertTrue(full_pano_dir.is_dir(),
+                        f"full-res pano dir not found: {full_pano_dir}")
+        n_files = len(list(full_pano_dir.glob("*.png")))
+        self.assertEqual(n_files, 10808,
+                         f"expected 10808 full-res train panoramas, got {n_files}")
+
+    @unittest.skipUnless(DATA_ROOT.is_dir(), "Synology data root not available")
+    def test_full_res_test_panoramas_available(self):
+        """Full-resolution 6965x706 test panoramas are extracted and available.
+
+        Verified 2027-01-02: 10,000 files at
+        C:/Users/nicol/Synology/SynologyDrive/development/lunar-x-view/
+        test_extracted/test/panoramas/, each 6965x706 px. No labels (held out
+        by ESA for leaderboard scoring).
+        """
+        full_pano_dir = self.DATA_ROOT / "test_extracted" / "test" / "panoramas"
+        self.assertTrue(full_pano_dir.is_dir(),
+                        f"full-res test pano dir not found: {full_pano_dir}")
+        n_files = len(list(full_pano_dir.glob("*.png")))
+        self.assertEqual(n_files, 10000,
+                         f"expected 10000 full-res test panoramas, got {n_files}")
+
+    @unittest.skipUnless(DATA_ROOT.is_dir(), "Synology data root not available")
+    def test_all_resolution_caches_available(self):
+        """All three resolution caches are accessible from the data root."""
+        train_dir = self.DATA_ROOT / "train_extracted" / "train"
+        expected = {
+            "panoramas": 10808,       # 6965x706 full resolution
+            "panoramas_200x81": 10808, # 200x81 aniso cache
+            "panoramas_800x81": 10808, # 800x81 iso cache (via junction)
+        }
+        for dirname, expected_count in expected.items():
+            d = train_dir / dirname
+            self.assertTrue(d.is_dir(), f"missing cache dir: {d}")
+            n = len(list(d.glob("*.png")))
+            self.assertEqual(n, expected_count,
+                             f"{dirname}: expected {expected_count}, got {n}")
 
 
 if __name__ == "__main__":
