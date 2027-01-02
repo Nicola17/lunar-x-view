@@ -1,0 +1,35 @@
+# Test-region inference configuration.
+#
+# Layer on top of configs/default.yaml + the experiment config that produced
+# the checkpoint. Usage:
+#
+#   python scripts/test_inference.py \
+#     --checkpoint <path-to.ckpt> \
+#     --config configs/exp5_resnet18_infonce_800x81.yaml \
+#     --config configs/test_inference.yaml \
+#     --test-map-dir <...>/test_extracted/test/map \
+#     --pano-cache-dir cache/test_panoramas_800x81 \
+#     --output-dir cache/test_inference_smoke \
+#     --max-panoramas 8 --device cpu
+#
+# The model architecture comes from the experiment config (must match the
+# checkpoint); this file only sets inference-time defaults. CLI flags override
+# everything here.
+
+inference:
+  # Smoke defaults: small batches, in-process loading, CPU-friendly.
+  batch_size: 8            # clamped to <= 64 by the CLI
+  max_panoramas: 8         # smoke limit; full runs need --allow-full
+  device: "cpu"
+
+  # Gallery over the TEST map (2136x10794 px at 5 m/px).
+  gallery_stride_px: 32    # 32 px = 160 m; 21,840 positions on the test map
+  gallery_patch_size: 64   # 64 px = 320 m (matches data.patch_size for exp5)
+  gallery_max_positions: 0 # >0 caps positions (seeded subsample, smoke speed)
+
+  # kNN soft top-k centroid read-out (same as scripts/evaluate.py).
+  top_k: 10
+  temperature: 0.05
+
+  # Output confinement: everything lands in the gitignored cache/ dir.
+  output_subdir: "test_inference"
