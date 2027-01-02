@@ -79,6 +79,9 @@ trainer:
   precision: "32-true"
   checkpoint_monitor: "val/median_error_m"  # metric for the "best" checkpoint ("" = none)
   checkpoint_mode: "min"      # "min" | "max"
+  ema_decay: 0.0              # >0: weight EMA (src/ema.py) — validation metrics, best-checkpoint
+                              #   selection and --ema evaluation use the EMA shadow weights;
+                              #   0.0 = disabled (default). Try 0.999 per optimizer step.
   resume: ""                  # "" = fresh; "auto" = continue from checkpoints/<run.name>/last.ckpt; or a path
 
 # Logging / MLFlow

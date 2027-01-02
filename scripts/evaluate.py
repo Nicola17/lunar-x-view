@@ -12,6 +12,9 @@ Usage:
     python scripts/evaluate.py --checkpoint checkpoints/<run>/last.ckpt \
         --config configs/smoke.yaml eval.gallery_max_positions=500 eval.subset_val=64
     python scripts/evaluate.py --checkpoint ... --no-mlflow   # quick local check
+    python scripts/evaluate.py --checkpoint checkpoints/<run>/best-epoch=NN.ckpt \
+        --device auto                                        # gallery encoding on GPU
+    python scripts/evaluate.py --checkpoint ... --ema         # EMA shadow weights
 
 Configs work exactly like scripts/train.py (default.yaml base + --config layers
 + key=value overrides) — pass the same configs the checkpoint was trained with
@@ -26,11 +29,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-import torch
 from lightning.pytorch.loggers import MLFlowLogger
 
 from config import flatten_config, load_config, resolve_artifact_location, resolve_tracking_uri
-from evaluate import run_evaluation
+from evaluate import load_model_from_checkpoint, resolve_device, run_evaluation
 from lit_data import PairDataModule
 from triplet_module import CrossViewTripletModule
 
@@ -44,6 +46,12 @@ def parse_args():
     p.add_argument("--no-mlflow", action="store_true", help="skip MLFlow logging")
     p.add_argument("--artifact-dir", default=None,
                    help="also write artifact PNGs to this directory")
+    p.add_argument("--device", default="cpu",
+                   help="device for query/gallery encoding: auto|cpu|cuda|mps "
+                        "(default cpu = previous behavior; 'auto' picks cuda/mps when available)")
+    p.add_argument("--ema", action="store_true",
+                   help="evaluate the EMA shadow weights stored in the checkpoint "
+                        "(requires training with trainer.ema_decay>0)")
     p.add_argument("overrides", nargs="*", help="dotlist overrides, e.g. eval.top_k=20")
     # parse_intermixed_args allows overrides before/after flags (plain parse_args
     # silently rejects positionals that follow an optional with nargs="*")
@@ -65,11 +73,11 @@ def main():
     datamodule.setup()
 
     model = CrossViewTripletModule(cfg)
-    state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    model.load_state_dict(state["state_dict"])
-    model.eval()
+    device = resolve_device(args.device)
+    state = load_model_from_checkpoint(model, ckpt_path, device=device, use_ema=args.ema)
     print(f"loaded epoch {state.get('epoch', '?')} "
-          f"(trainer global_step {state.get('global_step', '?')})")
+          f"(trainer global_step {state.get('global_step', '?')})"
+          f"{' [EMA shadow weights]' if args.ema else ''} on device {device}")
 
     logger = None
     if not args.no_mlflow:
